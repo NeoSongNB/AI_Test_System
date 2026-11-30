@@ -1,0 +1,208 @@
+
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目 B · Agent 评测台</title>
+  <link rel="stylesheet" href="/project-b/styles.css">
+  <script src="/project-b/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到工作区</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="identity" href="#workbench">
+        <span class="identity-mark" aria-hidden="true"><i></i><i></i></span>
+        <span><strong>Agent 评测台</strong><small>项目 B</small></span>
+      </a>
+
+      <nav class="navigation" aria-label="主导航">
+        <a href="#workbench" data-view="workbench" aria-current="page"><span aria-hidden="true">⊞</span>评测工作台</a>
+        <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
+        <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <a href="/">电商评测演示 <span aria-hidden="true">↗</span></a>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="utility-bar">
+        <div class="suite-picker">
+          <label for="suite-select">测试套题</label>
+          <select id="suite-select" disabled><option>正在读取套题…</option></select>
+        </div>
+        <div class="connection" id="connection"><span aria-hidden="true"></span>正在连接</div>
+      </header>
+
+      <main id="main">
+        <header class="page-intro">
+          <div>
+            <h1 id="page-title">自进化评测工作台</h1>
+            <p id="page-description">运行套题、核对失败证据，再用回归结果验证修正规则。</p>
+          </div>
+          <div class="intro-actions" id="intro-actions">
+            <button type="button" class="button secondary" id="import-open" disabled>导入记录</button>
+            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span id="run-label">运行图文 Mock</span></button>
+          </div>
+        </header>
+
+        <div class="notice" id="notice" role="status" hidden></div>
+        <div class="notice error" id="error" role="alert" hidden>
+          <div><p id="error-text"></p><ul id="error-reasons" hidden></ul></div>
+          <button type="button" class="button secondary" id="retry">重试</button>
+        </div>
+
+        <section id="view-workbench" aria-labelledby="page-title">
+          <section class="panel workflow-panel" aria-labelledby="workflow-title">
+            <div class="panel-heading">
+              <h2 id="workflow-title">评测闭环</h2>
+              <span class="subtle" id="workflow-scope">等待套题</span>
+            </div>
+            <ol class="workflow" id="workflow-steps">
+              <li><span class="step-marker">1</span><div><strong>运行基线</strong><small>使用当前生效版本</small></div></li>
+              <li><span class="step-marker">2</span><div><strong>补教规则</strong><small>从失败检查项创建候选</small></div></li>
+              <li><span class="step-marker">3</span><div><strong>对比回归</strong><small>用同一套题验证修正</small></div></li>
+              <li><span class="step-marker">4</span><div><strong>确认启用</strong><small>后续任务加载新的生效版本</small></div></li>
+            </ol>
+          </section>
+
+          <div class="workspace-grid">
+            <div class="main-column">
+              <section class="panel" aria-labelledby="results-title">
+                <div class="panel-heading">
+                  <div><h2 id="results-title">评测结果</h2><p id="results-meta">正在读取套题…</p></div>
+                  <a href="#" id="report-link" class="text-link" target="_blank" rel="noopener" hidden>完整报告 <span aria-hidden="true">↗</span></a>
+                </div>
+                <div id="summary" class="summary-strip" hidden></div>
+                <details class="dimensions" id="dimension-panel" hidden>
+                  <summary>按维度查看</summary>
+                  <div id="dimension-rows" class="dimension-rows"></div>
+                </details>
+                <div class="table-scroll">
+                  <table class="result-table">
+                    <thead><tr><th scope="col">用例</th><th scope="col">检查结果</th><th scope="col">关注项</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                    <tbody id="case-rows"></tbody>
+                  </table>
+                </div>
+                <p class="panel-note" id="results-note">执行套题后可查看每个检查项的判定和证据。</p>
+              </section>
+              <section class="panel" id="evidence-panel" aria-labelledby="evidence-title" hidden>
+                <div class="panel-heading"><div><h2 id="evidence-title" tabindex="-1">检查与证据</h2><p id="evidence-meta"></p></div></div>
+                <div id="evidence-content"></div>
+              </section>
+            </div>
+
+            <div class="side-column">
+              <section class="panel" aria-labelledby="rules-title">
+                <div class="panel-heading"><h2 id="rules-title">规则与回归</h2><a class="text-link" href="#versions">版本记录</a></div>
+                <div class="side-body">
+                  <div class="active-rule" id="active-rule" aria-live="polite"><span>当前生效</span><strong>—</strong></div>
+                  <div id="candidate-controls"></div>
+                  <details id="manual-compare" class="manual-compare">
+                    <summary>选择历史运行对比</summary>
+                    <form class="stack" id="compare-form">
+                      <label>基线运行<select id="compare-baseline" required></select></label>
+                      <label>候选运行<select id="compare-candidate" required></select></label>
+                      <button type="submit" class="button secondary" id="compare-submit" disabled>比较运行</button>
+                    </form>
+                  </details>
+                </div>
+              </section>
+              <section class="panel" id="comparison-panel" aria-labelledby="comparison-title" hidden>
+                <div class="panel-heading"><h2 id="comparison-title" tabindex="-1">回归结果</h2></div>
+                <div class="side-body" id="comparison-content"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-history" aria-labelledby="page-title" hidden>
+          <section class="panel">
+            <div class="panel-heading">
+              <div><h2>套题运行记录</h2><p id="history-count"></p></div>
+              <label class="filter">状态 <select id="history-filter">
+                <option value="">全部</option><option value="completed">已完成</option><option value="failed">执行失败</option>
+                <option value="running">运行中</option><option value="queued">待执行</option>
+              </select></label>
+            </div>
+            <div class="table-scroll">
+              <table class="history-table">
+                <thead><tr><th scope="col">运行 ID</th><th scope="col">版本</th><th scope="col">模式</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                <tbody id="history-rows"></tbody>
+              </table>
+            </div>
+            <div class="panel-footer pagination">
+              <button type="button" class="button secondary" id="history-prev" disabled>上一页</button>
+              <span id="history-page"></span>
+              <button type="button" class="button secondary" id="history-next" disabled>下一页</button>
+            </div>
+          </section>
+        </section>
+
+        <section id="view-versions" aria-labelledby="page-title" hidden>
+          <div class="workspace-grid versions-grid">
+            <section class="panel">
+              <div class="panel-heading"><div><h2>规则版本</h2><p id="versions-scope"></p></div></div>
+              <div class="table-scroll">
+                <table class="versions-table">
+                  <thead><tr><th scope="col">版本 ID</th><th scope="col">状态</th><th scope="col">父版本</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                  <tbody id="version-rows"></tbody>
+                </table>
+              </div>
+              <div class="panel-footer pagination">
+                <button type="button" class="button secondary" id="versions-prev" disabled>上一页</button>
+                <span id="versions-page"></span>
+                <button type="button" class="button secondary" id="versions-next" disabled>下一页</button>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="panel-heading"><h2>版本详情</h2></div>
+              <div class="side-body" id="version-detail"></div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <form id="import-form">
+      <div class="dialog-heading"><h2 id="import-title">导入执行记录</h2><button type="button" class="close-dialog" data-close="import-dialog" aria-label="关闭">×</button></div>
+      <label class="file-field">选择评测提交 JSON
+        <input id="import-file" type="file" accept=".json,application/json" required>
+      </label>
+      <p class="subtle">文件须包含套题版本、规则版本和整套用例的执行记录，最大 1 MiB。</p>
+      <p id="import-preview" class="import-preview" hidden></p>
+      <p class="dialog-error" id="import-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close="import-dialog">取消</button><button type="submit" class="button primary" id="import-submit" disabled>导入并评测</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="teach-dialog" aria-labelledby="teach-title">
+    <form id="teach-form">
+      <div class="dialog-heading"><h2 id="teach-title">创建候选规则</h2><button type="button" class="close-dialog" data-close="teach-dialog" aria-label="关闭">×</button></div>
+      <div class="source-box" id="teach-source"></div>
+      <label class="stack">修正规则<textarea id="teach-text" rows="4" maxlength="500" required placeholder="写下后续任务应遵循的操作。"></textarea></label>
+      <div id="mock-rule-help">
+        <button type="button" class="text-button" id="fill-rule">使用 Mock 示例规则</button>
+        <p class="subtle">内置 Mock 只执行这条示例规则。自定义规则可通过导入执行记录验证。</p>
+      </div>
+      <p class="dialog-error" id="teach-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close="teach-dialog">取消</button><button type="submit" class="button primary" id="teach-submit">创建候选</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="activate-dialog" aria-labelledby="activate-title">
+    <form id="activate-form">
+      <div class="dialog-heading"><h2 id="activate-title">确认启用规则</h2><button type="button" class="close-dialog" data-close="activate-dialog" aria-label="关闭">×</button></div>
+      <p id="activate-summary"></p>
+      <p class="subtle">新任务将使用这个版本。已完成的报告保留原有结果。</p>
+      <p class="dialog-error" id="activate-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close="activate-dialog">取消</button><button type="submit" class="button primary" id="activate-submit">确认启用</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

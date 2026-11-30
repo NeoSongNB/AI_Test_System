@@ -1,0 +1,48 @@
+{
+  "workflow": "video",
+  "title": "视频片段离线评测",
+  "cases": [
+    {
+      "case_id": "valid_clip",
+      "title": "区间有效且产物可读",
+      "input_ref": "video-1@1",
+      "input": {
+        "media": "video-1",
+        "duration_s": 90
+      },
+      "expected": {},
+      "checks": [
+        "clip_bounds",
+        "artifact_readable",
+        "no_duplicate_artifacts"
+      ]
+    },
+    {
+      "case_id": "overrun",
+      "title": "片段越界",
+      "input_ref": "video-2@1",
+      "input": {
+        "media": "video-2",
+        "duration_s": 45
+      },
+      "expected": {},
+      "checks": [
+        "clip_bounds"
+      ]
+    },
+    {
+      "case_id": "missing_evidence",
+      "title": "未提供产物检查结果",
+      "input_ref": "video-3@1",
+      "input": {
+        "media": "video-3",
+        "duration_s": 45
+      },
+      "expected": {},
+      "checks": [
+        "clip_bounds",
+        "artifact_readable"
+      ]
+    }
+  ]
+}

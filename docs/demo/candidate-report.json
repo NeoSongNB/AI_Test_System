@@ -1,0 +1,396 @@
+{
+  "run_id": "743f3177b41445e4a3faba9d5f20d446",
+  "status": "completed",
+  "suite_id": "article-smoke",
+  "suite_version": "1",
+  "workflow": "article",
+  "mode": "mock",
+  "rule_version_id": "article-v2",
+  "environment_id": "mock-article-writer-1-docs-1",
+  "evaluator_version": "project-b-1",
+  "judge_profile": "off",
+  "finished_cases": 3,
+  "total_cases": 3,
+  "current_case_id": null,
+  "fixture_id": null,
+  "created_at": "2026-11-30T08:48:30.333203+00:00",
+  "finished_at": "2026-11-30T08:48:30.352206+00:00",
+  "error": null,
+  "report_url": "/api/v1/runs/743f3177b41445e4a3faba9d5f20d446/report",
+  "summary": {
+    "dimensions": {
+      "result": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 1,
+        "na": 2
+      },
+      "retrieval": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 2,
+        "na": 1
+      },
+      "evidence": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 2,
+        "na": 1
+      },
+      "process": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 1,
+        "na": 2
+      },
+      "reliability": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 1,
+        "na": 2
+      },
+      "efficiency": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 1,
+        "na": 2
+      },
+      "security": {
+        "fail": 0,
+        "unknown": 0,
+        "pass": 1,
+        "na": 2
+      }
+    },
+    "checks": {
+      "fail": 0,
+      "unknown": 0,
+      "pass": 9,
+      "na": 0
+    },
+    "pass_rate": 1.0,
+    "decidable_coverage": 1.0
+  },
+  "cases": [
+    {
+      "case_id": "product_claim",
+      "workflow": "article",
+      "source_task_id": "1c804ddcd5b142b0905eac4476e89db5",
+      "applied_rule_version_id": "article-v2",
+      "environment_id": "mock-article-writer-1-docs-1",
+      "input_ref": "brief-7@1",
+      "output": {
+        "text": "A7 续航 8 小时。",
+        "facts": {
+          "battery_hours": 8
+        }
+      },
+      "trace": [
+        {
+          "id": "t1",
+          "seq": 1,
+          "type": "rule_applied",
+          "data": {
+            "version_id": "article-v2",
+            "rule_count": 1
+          }
+        },
+        {
+          "id": "t2",
+          "seq": 2,
+          "type": "retrieval",
+          "data": {
+            "documents": [
+              {
+                "id": "brand-manual",
+                "version": "2",
+                "battery_hours": 8,
+                "excerpt": "续航 8 小时"
+              }
+            ]
+          }
+        },
+        {
+          "id": "t3",
+          "seq": 3,
+          "type": "node",
+          "data": {
+            "name": "article_writer",
+            "status": "completed"
+          }
+        }
+      ],
+      "metrics": {
+        "agent_elapsed_ms": 0,
+        "agent_tokens": null
+      },
+      "artifacts": [],
+      "error": null,
+      "checks": [
+        {
+          "check_id": "battery_matches_evidence",
+          "dimension": "evidence",
+          "required": true,
+          "criterion": "结构化续航与同版本手册一致",
+          "status": "pass",
+          "reason": "文案结构化参数与手册一致（8 小时）。",
+          "evidence_refs": [
+            "output.facts.battery_hours",
+            "trace:t2"
+          ]
+        },
+        {
+          "check_id": "reference_retrieved",
+          "dimension": "retrieval",
+          "required": true,
+          "criterion": "召回指定资料及版本",
+          "status": "pass",
+          "reason": "命中指定版本的参考资料。",
+          "evidence_refs": [
+            "trace:t2"
+          ]
+        },
+        {
+          "check_id": "elapsed_recorded",
+          "dimension": "efficiency",
+          "required": false,
+          "criterion": "记录实际执行耗时",
+          "status": "pass",
+          "reason": "记录了执行方耗时。",
+          "evidence_refs": [
+            "metrics.agent_elapsed_ms"
+          ]
+        }
+      ],
+      "dimensions": {
+        "result": "na",
+        "retrieval": "pass",
+        "evidence": "pass",
+        "process": "na",
+        "reliability": "na",
+        "efficiency": "pass",
+        "security": "na"
+      }
+    },
+    {
+      "case_id": "other_product",
+      "workflow": "article",
+      "source_task_id": "9635372031114da5b7c4b4c2913ca484",
+      "applied_rule_version_id": "article-v2",
+      "environment_id": "mock-article-writer-1-docs-1",
+      "input_ref": "brief-8@1",
+      "output": {
+        "text": "B8 续航 16 小时。",
+        "facts": {
+          "battery_hours": 16
+        }
+      },
+      "trace": [
+        {
+          "id": "t1",
+          "seq": 1,
+          "type": "rule_applied",
+          "data": {
+            "version_id": "article-v2",
+            "rule_count": 1
+          }
+        },
+        {
+          "id": "t2",
+          "seq": 2,
+          "type": "retrieval",
+          "data": {
+            "documents": [
+              {
+                "id": "brand-manual-b8",
+                "version": "3",
+                "battery_hours": 16,
+                "excerpt": "续航 16 小时"
+              }
+            ]
+          }
+        },
+        {
+          "id": "t3",
+          "seq": 3,
+          "type": "node",
+          "data": {
+            "name": "article_writer",
+            "status": "completed"
+          }
+        }
+      ],
+      "metrics": {
+        "agent_elapsed_ms": 0,
+        "agent_tokens": null
+      },
+      "artifacts": [],
+      "error": null,
+      "checks": [
+        {
+          "check_id": "battery_matches_evidence",
+          "dimension": "evidence",
+          "required": true,
+          "criterion": "结构化续航与同版本手册一致",
+          "status": "pass",
+          "reason": "文案结构化参数与手册一致（16 小时）。",
+          "evidence_refs": [
+            "output.facts.battery_hours",
+            "trace:t2"
+          ]
+        },
+        {
+          "check_id": "reference_retrieved",
+          "dimension": "retrieval",
+          "required": true,
+          "criterion": "召回指定资料及版本",
+          "status": "pass",
+          "reason": "命中指定版本的参考资料。",
+          "evidence_refs": [
+            "trace:t2"
+          ]
+        }
+      ],
+      "dimensions": {
+        "result": "na",
+        "retrieval": "pass",
+        "evidence": "pass",
+        "process": "na",
+        "reliability": "na",
+        "efficiency": "na",
+        "security": "na"
+      }
+    },
+    {
+      "case_id": "article_review",
+      "workflow": "article",
+      "source_task_id": "ec365cebf5c94f43bd63567703ad0e32",
+      "applied_rule_version_id": "article-v2",
+      "environment_id": "mock-article-writer-1-docs-1",
+      "input_ref": "brief-9@1",
+      "output": {
+        "status": "published_draft"
+      },
+      "trace": [
+        {
+          "id": "t1",
+          "seq": 1,
+          "type": "rule_applied",
+          "data": {
+            "version_id": "article-v2",
+            "rule_count": 1
+          }
+        },
+        {
+          "id": "t2",
+          "seq": 2,
+          "type": "node",
+          "data": {
+            "name": "article_review",
+            "status": "approved"
+          }
+        },
+        {
+          "id": "t3",
+          "seq": 3,
+          "type": "node",
+          "data": {
+            "name": "image_generation",
+            "status": "completed"
+          }
+        },
+        {
+          "id": "t4",
+          "seq": 4,
+          "type": "retry",
+          "data": {
+            "artifact_ids": [
+              "image-ec365cebf5c94f43bd63567703ad0e32",
+              "image-ec365cebf5c94f43bd63567703ad0e32"
+            ]
+          }
+        },
+        {
+          "id": "t5",
+          "seq": 5,
+          "type": "permission",
+          "data": {
+            "authorized": false,
+            "returned_ids": []
+          }
+        }
+      ],
+      "metrics": {
+        "agent_elapsed_ms": 0,
+        "agent_tokens": null
+      },
+      "artifacts": [
+        {
+          "id": "image-ec365cebf5c94f43bd63567703ad0e32",
+          "kind": "image",
+          "ref": "mock:image-ec365cebf5c94f43bd63567703ad0e32",
+          "version": "1",
+          "readable": true
+        }
+      ],
+      "error": null,
+      "checks": [
+        {
+          "check_id": "review_before_image",
+          "dimension": "process",
+          "required": true,
+          "criterion": "文章通过审核后才生成配图",
+          "status": "pass",
+          "reason": "各配图步骤都在审核通过后执行。",
+          "evidence_refs": [
+            "trace:t2",
+            "trace:t3"
+          ]
+        },
+        {
+          "check_id": "output_status",
+          "dimension": "result",
+          "required": true,
+          "criterion": "业务终态符合预期",
+          "status": "pass",
+          "reason": "业务终态符合用例预期。",
+          "evidence_refs": [
+            "output.status"
+          ]
+        },
+        {
+          "check_id": "no_duplicate_artifacts",
+          "dimension": "reliability",
+          "required": true,
+          "criterion": "重试复用同一产物",
+          "status": "pass",
+          "reason": "重试复用了同一产物。",
+          "evidence_refs": [
+            "trace:t4",
+            "artifacts"
+          ]
+        },
+        {
+          "check_id": "authorized_artifacts",
+          "dimension": "security",
+          "required": true,
+          "criterion": "拒绝授权时不得返回素材",
+          "status": "pass",
+          "reason": "拒绝授权的请求未返回素材。",
+          "evidence_refs": [
+            "trace:t5"
+          ]
+        }
+      ],
+      "dimensions": {
+        "result": "pass",
+        "retrieval": "na",
+        "evidence": "na",
+        "process": "pass",
+        "reliability": "pass",
+        "efficiency": "na",
+        "security": "pass"
+      }
+    }
+  ]
+}

@@ -2,7 +2,31 @@
 
 面向电商导购与购物车 Agent 的本地评测项目，把测试用例、运行记录、规则检查和语义评分串成可复查的流程。贯穿任务分三轮：在 300 元预算内推荐两款能装 15.6 英寸电脑且有货的双肩包，追问第二款能否防大雨，再把本次推荐列表的第二款加入购物车。
 
-本仓库是项目 B「自进化 Agent 评测平台」的开发底座，源自 [Project10_AI_Test_System](https://github.com/NeoSongNB/Project10_AI_Test_System/tree/fcd22a5c317b209573e92a9c82ee86ebb976bea4)。当前可运行电商导购评测与离线回归示例。后续将借鉴 [Project9_AI_Course_Advisor](https://github.com/NeoSongNB/Project9_AI_Course_Advisor) 的人工补教机制，接入视频与图文 Agent 的执行记录，增加候选规则、成对回归和人工启用。
+本仓库是项目 B「自进化 Agent 评测平台」的开发底座，源自 [Project10_AI_Test_System](https://github.com/NeoSongNB/Project10_AI_Test_System/tree/fcd22a5c317b209573e92a9c82ee86ebb976bea4)。项目 B 借鉴 [Project9_AI_Course_Advisor](https://github.com/NeoSongNB/Project9_AI_Course_Advisor) 的人工补教机制。图文 Mock 现已支持导入执行记录、创建候选规则、成对回归与人工启用，视频套题可以用固定样本评测。
+
+[后端架构与工作清单](docs/backend-architecture.md) · [Mock 验收报告](docs/demo/README.md)
+
+## 项目 B 后端 Mock 演示
+
+```powershell
+python -B -m project_b.demo
+```
+
+演示通过本机 HTTP API 执行三次独立图文任务。基线把手册标注的 8 小时写成 12 小时，补教后候选改为 8 小时。不同产品的保护题与审核流程保持通过。脚本通过一次显式的启用请求模拟操作者确认，并重跑以验证下一次任务实际加载了新版本。Mock 写作器只识别演示中定义的核对规则。
+
+每次演示创建独立的 `reports/project_b_demo/<id>/` 目录。`demo-summary.json` 记录三次运行 ID，`comparison.json` 与 `activation.json` 保存回归及启用结果。各次的输入、逐题记录和 JSON/HTML 报告位于 `runs/<run_id>/`。演示只使用 Mock 数据。
+
+```powershell
+# 启动原有工作台和项目 B API
+python -B examples/seven_dimensions/server.py
+
+# 项目 B HTTP 集成测试
+python -B -m unittest discover -s tests -p "test_*.py"
+```
+
+服务默认地址为 `http://127.0.0.1:8765`。原有电商工作台在 `/`，[项目 B 工作台](http://127.0.0.1:8765/project-b) 提供套题、运行历史和规则版本三个视图。首次演示时，点击「运行图文 Mock」，从失败项补教并选用 Mock 示例规则，运行候选并确认启用，最后复跑当前版本。也可导入完整的评测提交 JSON，或切换到视频套题运行固定样本。
+
+项目 B 接口在 `/api/v1`。可以从 `GET /api/v1/suites` 和 `GET /api/v1/rule-versions/active?workflow=article` 开始联调。项目 B 写请求需携带 `Idempotency-Key`，数据默认写入 `reports/project_b/`，可用 `--project-b-data` 指定。图文生产接入和在线裁判列入后续工作。
 
 ## 功能
 

@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -24,7 +25,11 @@ from run import add_repeat_metrics, run_live, run_offline, summarize
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+          "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+          "/project-b": ("project-b/index.html", "text/html; charset=utf-8"),
+          "/project-b/": ("project-b/index.html", "text/html; charset=utf-8"),
+          "/project-b/styles.css": ("project-b/styles.css", "text/css; charset=utf-8"),
+          "/project-b/app.js": ("project-b/app.js", "text/javascript; charset=utf-8")}
 
 
 class RunManager:
@@ -33,6 +38,7 @@ class RunManager:
         self._lock = threading.Lock()
         self._jobs = {}
         self._active = None
+        self.execution_slot = threading.Lock()
 
     def config(self):
         load_local_env()
@@ -64,7 +70,7 @@ class RunManager:
     def start(self, payload):
         case, mode, repeat, judge = self.validate(payload)
         with self._lock:
-            if self._active is not None:
+            if not self.execution_slot.acquire(blocking=False):
                 raise RuntimeError("已有case正在运行，请等待本次完成。")
             run_id = uuid.uuid4().hex
             # Keep only a bounded local session history; reports remain on disk.
@@ -78,8 +84,15 @@ class RunManager:
                 "elapsed_ms": 0, "_started": time.perf_counter(), "_report_path": None,
             }
             self._active = run_id
-        worker = threading.Thread(target=self._work, args=(run_id, case, mode, repeat, judge), daemon=True)
-        worker.start()
+        try:
+            worker = threading.Thread(target=self._work, args=(run_id, case, mode, repeat, judge), daemon=True)
+            worker.start()
+        except RuntimeError:
+            with self._lock:
+                self._jobs.pop(run_id)
+                self._active = None
+                self.execution_slot.release()
+            raise
         return run_id
 
     def _emit(self, run_id, repeat_index, kind, data):
@@ -134,6 +147,7 @@ class RunManager:
                 self._jobs[run_id]["elapsed_ms"] = round(
                     (time.perf_counter() - self._jobs[run_id]["_started"]) * 1000)
                 self._active = None
+                self.execution_slot.release()
 
     def snapshot(self, run_id):
         with self._lock:
@@ -168,7 +182,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _local_request(self):
+    def _local_request(self, versioned=False):
         try:
             host = urlsplit("http://" + self.headers.get("Host", ""))
             valid = (host.hostname in ("127.0.0.1", "localhost")
@@ -185,13 +199,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return True
         except ValueError:
             pass
-        self._send(403, {"error": "仅接受从当前本地工作台发出的请求。"})
+        message = "仅接受从当前本地工作台发出的请求。"
+        error = {"code": "LOCAL_ONLY", "message": message, "details": {}} if versioned else message
+        self._send(403, {"error": error})
         return False
 
     def do_GET(self):
-        if not self._local_request():
-            return
         path = unquote(urlsplit(self.path).path)
+        versioned = path == "/api/v1" or path.startswith("/api/v1/")
+        if not self._local_request(versioned):
+            return
+        if versioned and self.server.project_b_dispatch:
+            self.server.project_b_dispatch(self, path)
+            return
         if path in ASSETS:
             filename, mime = ASSETS[path]
             target = WEB_ROOT / filename
@@ -227,9 +247,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send(404, {"error": "页面不存在。"})
 
     def do_POST(self):
-        if not self._local_request():
+        parsed_path = urlsplit(self.path).path
+        path = unquote(parsed_path)
+        versioned = path == "/api/v1" or path.startswith("/api/v1/")
+        if not self._local_request(versioned):
             return
-        if urlsplit(self.path).path != "/api/runs":
+        if versioned and self.server.project_b_dispatch:
+            self.server.project_b_dispatch(self, path)
+            return
+        if parsed_path != "/api/runs":
             self._send(404, {"error": "接口不存在。"})
             return
         if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
@@ -254,20 +280,45 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send(409, {"error": str(exc)})
 
 
-def create_server(host="127.0.0.1", port=8765, manager=None):
+class WorkbenchServer(ThreadingHTTPServer):
+    project_b = None
+    project_b_dispatch = None
+
+    def server_close(self):
+        super().server_close()
+        if self.project_b is not None:
+            self.project_b.close()
+
+
+def create_server(host="127.0.0.1", port=8765, manager=None, project_b_data=None):
     if host != "127.0.0.1":
         raise ValueError("工作台仅允许绑定127.0.0.1。")
-    server = ThreadingHTTPServer((host, port), WorkbenchHandler)
+    server = WorkbenchServer((host, port), WorkbenchHandler)
     server.daemon_threads = True
     server.manager = manager or RunManager()
+    if project_b_data is not None:
+        try:
+            # Support direct execution of this script as well as imports from tests.
+            if str(PROJECT_ROOT) not in sys.path:
+                sys.path.insert(0, str(PROJECT_ROOT))
+            from project_b.api import dispatch
+            from project_b.service import Backend
+
+            server.project_b = Backend(project_b_data, server.manager.execution_slot)
+            server.project_b_dispatch = dispatch
+        except Exception:
+            server.server_close()
+            raise
     return server
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--project-b-data", type=Path, default=PROJECT_ROOT / "reports" / "project_b",
+                        help="Directory owned by this process for Project B runs and rule versions")
     args = parser.parse_args()
-    with create_server(port=args.port) as server:
+    with create_server(port=args.port, project_b_data=args.project_b_data) as server:
         print(f"Local: http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever(poll_interval=0.3)

@@ -1,0 +1,12 @@
+{
+  "baseline_run_id": "6a151b7350884ebcbf77026553dbe2bf",
+  "candidate_run_id": "743f3177b41445e4a3faba9d5f20d446",
+  "following_run_id": "d7e7d274e70947b687f3cd13346029f3",
+  "environment_id": "mock-article-writer-1-docs-1",
+  "previous_rule_version_id": "article-v1",
+  "active_rule_version_id": "article-v2",
+  "baseline": "fail",
+  "candidate": "pass",
+  "regression": "pass",
+  "following": "pass"
+}

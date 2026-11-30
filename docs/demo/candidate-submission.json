@@ -1,0 +1,193 @@
+{
+  "suite_id": "article-smoke",
+  "suite_version": "1",
+  "mode": "mock",
+  "rule_version_id": "article-v2",
+  "judge_profile": "off",
+  "records": [
+    {
+      "case_id": "product_claim",
+      "workflow": "article",
+      "source_task_id": "1c804ddcd5b142b0905eac4476e89db5",
+      "applied_rule_version_id": "article-v2",
+      "environment_id": "mock-article-writer-1-docs-1",
+      "input_ref": "brief-7@1",
+      "output": {
+        "text": "A7 续航 8 小时。",
+        "facts": {
+          "battery_hours": 8
+        }
+      },
+      "trace": [
+        {
+          "id": "t1",
+          "seq": 1,
+          "type": "rule_applied",
+          "data": {
+            "version_id": "article-v2",
+            "rule_count": 1
+          }
+        },
+        {
+          "id": "t2",
+          "seq": 2,
+          "type": "retrieval",
+          "data": {
+            "documents": [
+              {
+                "id": "brand-manual",
+                "version": "2",
+                "battery_hours": 8,
+                "excerpt": "续航 8 小时"
+              }
+            ]
+          }
+        },
+        {
+          "id": "t3",
+          "seq": 3,
+          "type": "node",
+          "data": {
+            "name": "article_writer",
+            "status": "completed"
+          }
+        }
+      ],
+      "metrics": {
+        "agent_elapsed_ms": 0,
+        "agent_tokens": null
+      },
+      "artifacts": [],
+      "error": null
+    },
+    {
+      "case_id": "other_product",
+      "workflow": "article",
+      "source_task_id": "9635372031114da5b7c4b4c2913ca484",
+      "applied_rule_version_id": "article-v2",
+      "environment_id": "mock-article-writer-1-docs-1",
+      "input_ref": "brief-8@1",
+      "output": {
+        "text": "B8 续航 16 小时。",
+        "facts": {
+          "battery_hours": 16
+        }
+      },
+      "trace": [
+        {
+          "id": "t1",
+          "seq": 1,
+          "type": "rule_applied",
+          "data": {
+            "version_id": "article-v2",
+            "rule_count": 1
+          }
+        },
+        {
+          "id": "t2",
+          "seq": 2,
+          "type": "retrieval",
+          "data": {
+            "documents": [
+              {
+                "id": "brand-manual-b8",
+                "version": "3",
+                "battery_hours": 16,
+                "excerpt": "续航 16 小时"
+              }
+            ]
+          }
+        },
+        {
+          "id": "t3",
+          "seq": 3,
+          "type": "node",
+          "data": {
+            "name": "article_writer",
+            "status": "completed"
+          }
+        }
+      ],
+      "metrics": {
+        "agent_elapsed_ms": 0,
+        "agent_tokens": null
+      },
+      "artifacts": [],
+      "error": null
+    },
+    {
+      "case_id": "article_review",
+      "workflow": "article",
+      "source_task_id": "ec365cebf5c94f43bd63567703ad0e32",
+      "applied_rule_version_id": "article-v2",
+      "environment_id": "mock-article-writer-1-docs-1",
+      "input_ref": "brief-9@1",
+      "output": {
+        "status": "published_draft"
+      },
+      "trace": [
+        {
+          "id": "t1",
+          "seq": 1,
+          "type": "rule_applied",
+          "data": {
+            "version_id": "article-v2",
+            "rule_count": 1
+          }
+        },
+        {
+          "id": "t2",
+          "seq": 2,
+          "type": "node",
+          "data": {
+            "name": "article_review",
+            "status": "approved"
+          }
+        },
+        {
+          "id": "t3",
+          "seq": 3,
+          "type": "node",
+          "data": {
+            "name": "image_generation",
+            "status": "completed"
+          }
+        },
+        {
+          "id": "t4",
+          "seq": 4,
+          "type": "retry",
+          "data": {
+            "artifact_ids": [
+              "image-ec365cebf5c94f43bd63567703ad0e32",
+              "image-ec365cebf5c94f43bd63567703ad0e32"
+            ]
+          }
+        },
+        {
+          "id": "t5",
+          "seq": 5,
+          "type": "permission",
+          "data": {
+            "authorized": false,
+            "returned_ids": []
+          }
+        }
+      ],
+      "metrics": {
+        "agent_elapsed_ms": 0,
+        "agent_tokens": null
+      },
+      "artifacts": [
+        {
+          "id": "image-ec365cebf5c94f43bd63567703ad0e32",
+          "kind": "image",
+          "ref": "mock:image-ec365cebf5c94f43bd63567703ad0e32",
+          "version": "1",
+          "readable": true
+        }
+      ],
+      "error": null
+    }
+  ]
+}
