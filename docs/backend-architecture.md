@@ -13,7 +13,7 @@ tags:
 > [!info] 当前交付
 > [AI_Test_System](https://github.com/NeoSongNB/AI_Test_System) 是可运行的项目 10 精简副本。当前版本已实现 `/api/v1` 套题运行、规则版本、回归与启用，图文 Mock 通过 HTTP 完成端到端验证。视频已有离线样本。项目 B 工作台已接入后端，可在浏览器完成图文 Mock 自进化闭环和视频离线评测。真实项目 A 的接入和在线裁判待实施。
 
-[项目B架构文档](project-10-review.md) 和 [项目B：自进化评测平台](evaluation-roadmap.md) 保留早期评测方案。本文作为后端实施、联调和验收入口。项目 A 的业务流程见 [项目A架构文档_后端链路](https://github.com/NeoSongNB/Multimodal_Content_Production_Platform/blob/main/docs/architecture.md)。
+本文作为后端实施、联调和验收入口。电商评测原型的运行方式与记录结构见[七维评测说明](../examples/seven_dimensions/README.md)及[记录契约](../examples/seven_dimensions/CONTRACT.md)。项目 A 的业务流程见 [项目A架构文档_后端链路](https://github.com/NeoSongNB/Multimodal_Content_Production_Platform/blob/main/docs/architecture.md)。
 
 ## 1. 仓库审计与复用决定
 
@@ -250,6 +250,10 @@ sequenceDiagram
 ### 最小演示数据
 
 基线来源题的文案写「续航 12 小时」，本次实际召回的手册写「8 小时」。保护题使用另一产品和不同参数。人工添加「写数值前核对本次召回资料」后，候选必须修好来源题并保持保护题和审核流程通过。演示时依次展示两份报告、`check_id` 的前后证据、启用回执和下一次任务记录中的规则版本。示例数值用于联调，完成后用实际运行记录替换。
+
+### 真实视频的评测准备
+
+后续接入项目 A 时，用人工标注的转写和片段区间构建版本化测试集。转写以中文字符错误率（CER）、按需补充词错误率（WER）和时间戳误差衡量。片段用时间交并比（Temporal IoU）检查区间位置，并由人工抽检主题完整性及价值。浏览器导出的 MP4 需核对实际可读性与音画同步。语义裁判的判断先用独立人工标注集校准。
 
 ## 源码依据
 
