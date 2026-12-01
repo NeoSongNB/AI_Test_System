@@ -9,7 +9,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from .checks import EVALUATOR_VERSION, check_spec, evaluate
-from .data import WORKFLOWS, load_fixture, load_suites, validate_records
+from .data import identifier, normalize_suite, validate_records
+from .judge import Judge
 from .regression import compare
 from .reports import build_report, render_report
 from .store import ApiError, atomic_write, conflict, create_run, invalid, is_run_id, lock_directory, missing, now
@@ -19,7 +20,8 @@ from .store import read_json, recover_runs, run_dir, write_json
 LOGGER = logging.getLogger(__name__)
 RUN_STATES = ("queued", "running", "completed", "failed")
 RULE_STATES = ("candidate", "active", "archived")
-MODES = ("offline", "mock")
+RECORD_MODE = "records"
+RUN_MODES = (RECORD_MODE, "live", "offline", "mock")
 
 
 def fields(payload, required, optional=()):
@@ -64,18 +66,44 @@ class Backend:
     def initialize(self, root):
         self.runs = root / "runs"
         self.rules = root / "rules"
+        self.suite_directory = root / "suites"
         self.runs.mkdir(exist_ok=True)
         self.rules.mkdir(exist_ok=True)
-        self.suites = load_suites()
+        self.suite_directory.mkdir(exist_ok=True)
+        self.suites = {}
+        for path in sorted(self.suite_directory.glob("suite-*.json")):
+            suite = normalize_suite(read_json(path))
+            self.suites[suite["suite_id"], suite["suite_version"]] = suite
+            self.ensure_rule_set(suite["workflow"])
         self.receipts = recover_runs(self.runs)
-        for workflow in WORKFLOWS:
-            path = self.rules / f"{workflow}.json"
-            if not path.exists():
-                version_id = f"{workflow}-v1"
-                root_version = {"id": version_id, "workflow": workflow, "parent_id": None,
-                                "status": "active", "source": None, "rules": [],
-                                "created_at": now(), "validation_run_id": None}
-                write_json(path, {"active_id": version_id, "versions": {version_id: root_version}, "receipts": {}})
+
+    @property
+    def workflows(self):
+        return sorted({suite["workflow"] for suite in self.suites.values()})
+
+    def ensure_rule_set(self, workflow):
+        path = self.rules / f"{workflow}.json"
+        if not path.exists():
+            version_id = f"{workflow}-v1"
+            root_version = {"id": version_id, "workflow": workflow, "parent_id": None,
+                            "status": "active", "source": None, "rules": [],
+                            "created_at": now(), "validation_run_id": None}
+            write_json(path, {"active_id": version_id, "versions": {version_id: root_version}, "receipts": {}})
+
+    def register_suite(self, payload):
+        suite = normalize_suite(payload)
+        identity = suite["suite_id"], suite["suite_version"]
+        with self.lock:
+            self.ensure_open()
+            existing = self.suites.get(identity)
+            if existing and existing != suite:
+                raise conflict("SUITE_VERSION_EXISTS", "此套题版本已经存在。修改用例后请使用新版本号。")
+            if not existing:
+                self.ensure_rule_set(suite["workflow"])
+                write_json(self.suite_directory / f"suite-{identity[0]}.{identity[1]}.json", payload)
+                self.suites[identity] = suite
+        keys = ("suite_id", "suite_version", "workflow", "title")
+        return (200 if existing else 201), {key: suite[key] for key in keys}
 
     def close(self):
         with self.lock:
@@ -113,12 +141,16 @@ class Backend:
         case = next((row for row in suite["cases"] if row["case_id"] == case_id), None)
         if case is None:
             raise missing("用例")
+        checks = [check_spec(key) for key in case["checks"]]
+        for check in checks:
+            if check["check_id"] == "online_judgment":
+                check["criterion"] = case["expected"]["rubric"]
         return {"case_id": case_id, "expected": case["expected"],
-                "checks": [check_spec(key) for key in case["checks"]], "guard_for": case.get("guard_for", [])}
+                "checks": checks, "guard_for": case["guard_for"]}
 
     def rule_set(self, workflow):
-        if workflow not in WORKFLOWS:
-            raise invalid("workflow 必须是 article 或 video。")
+        if workflow not in self.workflows:
+            raise invalid("未知的规则作用域。")
         return read_json(self.rules / f"{workflow}.json")
 
     def rule_version(self, version_id, workflow=None):
@@ -127,7 +159,7 @@ class Backend:
         if version_id == "active":
             rule_set = self.rule_set(workflow)
             return rule_set["versions"][rule_set["active_id"]]
-        for scope in (workflow,) if workflow else WORKFLOWS:
+        for scope in (workflow,) if workflow else self.workflows:
             version = self.rule_set(scope)["versions"].get(version_id)
             if version is not None:
                 return version
@@ -145,25 +177,23 @@ class Backend:
             self.ensure_open()
             if key in self.receipts:
                 return replay(self.receipts[key], digest)
-            fields(payload, ("suite_id", "suite_version", "mode", "rule_version_id"),
-                   ("judge_profile", "fixture_id", "records"))
-            mode = payload["mode"]
-            if mode not in MODES or payload.get("judge_profile", "off") != "off":
-                raise invalid("当前支持 mock、offline 模式，judge_profile 必须为 off。")
+            fields(payload, ("suite_id", "suite_version", "rule_version_id", "records"), ("mode", "judge_profile"))
+            if payload.get("mode", RECORD_MODE) != RECORD_MODE:
+                raise invalid("新建运行的 mode 须为 records。")
+            judge_profile = payload.get("judge_profile", "off")
+            if judge_profile not in ("off", "llm"):
+                raise invalid("judge_profile 须为 off 或 llm。")
             suite = self.suite(payload["suite_id"], payload["suite_version"])
             workflow = suite["workflow"]
             version = self.rule_version(payload["rule_version_id"], workflow)
             if payload["rule_version_id"] != version["id"]:
                 raise invalid("提交运行时须固定实际规则版本 ID。")
-            if mode == "offline":
-                if "records" in payload:
-                    raise invalid("offline 模式只接收固定样本 ID。")
-                records = load_fixture(suite, payload.get("fixture_id"), version["id"])
-            else:
-                if "fixture_id" in payload:
-                    raise invalid("mock 模式须提交执行记录。")
-                records = payload.get("records")
-            records = validate_records(suite, version, records, require_rule_event=mode == "mock")
+            records = validate_records(suite, version, payload["records"])
+            judge = None
+            if judge_profile == "llm" and any("online_judgment" in case["checks"] for case in suite["cases"]):
+                judge = Judge.from_env()
+                if not judge:
+                    raise ApiError(503, "JUDGE_NOT_CONFIGURED", "请先配置 LLM 裁判端点和密钥。")
 
             if not self.slot.acquire(blocking=False):
                 raise conflict("RUN_BUSY", "已有评测正在执行。", {"active_run_id": self.current_run})
@@ -172,11 +202,11 @@ class Backend:
                        "body": {"run_id": run_id, "status_url": f"/api/v1/runs/{run_id}"}}
             status = {
                 "run_id": run_id, "status": "queued", "suite_id": suite["suite_id"],
-                "suite_version": suite["suite_version"], "workflow": workflow, "mode": mode,
+                "suite_version": suite["suite_version"], "workflow": workflow, "mode": RECORD_MODE,
                 "rule_version_id": version["id"], "environment_id": records[0]["environment_id"],
-                "evaluator_version": EVALUATOR_VERSION, "judge_profile": "off",
+                "evaluator_version": EVALUATOR_VERSION, "judge_profile": judge.profile_id() if judge else "off",
                 "finished_cases": 0, "total_cases": len(records), "current_case_id": None,
-                "fixture_id": payload.get("fixture_id"), "created_at": now(), "finished_at": None,
+                "created_at": now(), "finished_at": None,
                 "error": None, "report_url": None,
             }
             request = {"idempotency_key": key, "receipt": receipt,
@@ -189,7 +219,7 @@ class Backend:
             self.receipts[key] = receipt
             self.current_run = run_id
             try:
-                worker = threading.Thread(target=self.work, args=(directory, status, suite, records), daemon=True)
+                worker = threading.Thread(target=self.work, args=(directory, status, suite, records, judge), daemon=True)
                 worker.start()
                 self.worker = worker
             except RuntimeError:
@@ -204,7 +234,7 @@ class Backend:
                       error={"code": code, "message": "评测未能完成。"}, report_url=None)
         write_json(path, status)
 
-    def work(self, directory, status, suite, records):
+    def work(self, directory, status, suite, records, judge):
         path = directory / "status.json"
         try:
             status["status"] = "running"
@@ -213,7 +243,10 @@ class Backend:
                 status["current_case_id"] = case["case_id"]
                 with self.lock:
                     write_json(path, status)
-                result = evaluate(case, record, status["mode"])
+                judgments = {}
+                if judge and "online_judgment" in case["checks"]:
+                    judgments["online_judgment"] = judge.evaluate(case, record)
+                result = evaluate(case, record, judgments)
                 with self.lock:
                     write_json(directory / "cases" / f"{case['case_id']}.json", result)
                 rows.append(result)
@@ -248,9 +281,12 @@ class Backend:
 
     def case_result(self, run_id, case_id):
         status = self.run_status(run_id)
-        self.case_spec(status["suite_id"], status["suite_version"], case_id)
-        path = self.runs / run_id / "cases" / f"{case_id}.json"
+        if not identifier(case_id):
+            raise missing("用例")
+        name = f"case-{case_id}" if status["mode"] == "live" else case_id
+        path = self.runs / run_id / "cases" / f"{name}.json"
         if not path.is_file():
+            self.case_spec(status["suite_id"], status["suite_version"], case_id)
             raise conflict("CASE_NOT_READY", "该用例仍无评测结果。")
         return read_json(path)
 
@@ -264,7 +300,7 @@ class Backend:
 
     def rule_receipt(self, action, key, digest):
         scope = f"{action}:{key}"
-        for workflow in WORKFLOWS:
+        for workflow in self.workflows:
             previous = self.rule_set(workflow)["receipts"].get(scope)
             if previous is not None:
                 return replay(previous, digest)
@@ -288,7 +324,8 @@ class Backend:
             if parent["id"] != rule_set["active_id"]:
                 raise conflict("BASE_VERSION_CHANGED", "父版本不再是当前生效版本。")
             status = self.run_status(source["run_id"])
-            if status["status"] != "completed" or status["rule_version_id"] != parent["id"]:
+            if (status["status"] != "completed" or status["mode"] != RECORD_MODE
+                    or status["rule_version_id"] != parent["id"]):
                 raise invalid("来源必须是使用父版本的已完成基线。")
             case = self.case_result(source["run_id"], source["case_id"])
             if not any(check["check_id"] == source["check_id"] and check["status"] == "fail" for check in case["checks"]):
@@ -329,7 +366,8 @@ class Backend:
             if version["parent_id"] != rule_set["active_id"]:
                 raise conflict("BASE_VERSION_CHANGED", "候选的基线已被其他版本替换。")
             baseline, candidate = payload["baseline_run_id"], payload["candidate_run_id"]
-            if self.run_status(candidate)["rule_version_id"] != version_id:
+            candidate_status = self.run_status(candidate)
+            if candidate_status["mode"] != RECORD_MODE or candidate_status["rule_version_id"] != version_id:
                 raise invalid("候选运行实际使用的规则版本不匹配。")
             comparison = self.comparison(baseline, candidate)
             if comparison["gate"] != "pass":

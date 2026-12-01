@@ -22,10 +22,6 @@
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
       </nav>
-
-      <div class="sidebar-footer">
-        <a href="/">电商评测演示 <span aria-hidden="true">↗</span></a>
-      </div>
     </aside>
 
     <div class="workspace">
@@ -44,8 +40,8 @@
             <p id="page-description">运行套题、核对失败证据，再用回归结果验证修正规则。</p>
           </div>
           <div class="intro-actions" id="intro-actions">
-            <button type="button" class="button secondary" id="import-open" disabled>导入记录</button>
-            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span id="run-label">运行图文 Mock</span></button>
+            <button type="button" class="button secondary" id="import-open">导入套题</button>
+            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span>导入基线记录</span></button>
           </div>
         </header>
 
@@ -62,10 +58,10 @@
               <span class="subtle" id="workflow-scope">等待套题</span>
             </div>
             <ol class="workflow" id="workflow-steps">
-              <li><span class="step-marker">1</span><div><strong>运行基线</strong><small>使用当前生效版本</small></div></li>
+              <li><span class="step-marker">1</span><div><strong>提交基线记录</strong><small>使用当前生效版本</small></div></li>
               <li><span class="step-marker">2</span><div><strong>补教规则</strong><small>从失败检查项创建候选</small></div></li>
               <li><span class="step-marker">3</span><div><strong>对比回归</strong><small>用同一套题验证修正</small></div></li>
-              <li><span class="step-marker">4</span><div><strong>确认启用</strong><small>后续任务加载新的生效版本</small></div></li>
+              <li><span class="step-marker">4</span><div><strong>确认启用</strong><small>更新当前生效规则版本</small></div></li>
             </ol>
           </section>
 
@@ -170,14 +166,15 @@
 
   <dialog id="import-dialog" aria-labelledby="import-title">
     <form id="import-form">
-      <div class="dialog-heading"><h2 id="import-title">导入执行记录</h2><button type="button" class="close-dialog" data-close="import-dialog" aria-label="关闭">×</button></div>
-      <label class="file-field">选择评测提交 JSON
+      <div class="dialog-heading"><h2 id="import-title">导入套题</h2><button type="button" class="close-dialog" data-close="import-dialog" aria-label="关闭">×</button></div>
+      <label class="file-field"><span id="import-file-label">选择测试套题 JSON</span>
         <input id="import-file" type="file" accept=".json,application/json" required>
       </label>
-      <p class="subtle">文件须包含套题版本、规则版本和整套用例的执行记录，最大 1 MiB。</p>
+      <p class="subtle" id="import-suite-help">套题字段为 <code>suite_id</code>、<code>suite_version</code>、<code>title</code>、<code>cases</code>。每道用例填写 <code>case_id</code>、<code>title</code>、<code>input</code>。默认使用 LLM 评分标准 <code>rubric</code>，也可指定 <code>checks</code>。</p>
+      <p class="subtle" id="import-records-help" hidden>填写套题及规则版本 ID，为每道用例提交一条执行记录。默认使用确定性检查。</p>
       <p id="import-preview" class="import-preview" hidden></p>
       <p class="dialog-error" id="import-error" role="alert" hidden></p>
-      <div class="dialog-actions"><button type="button" class="button secondary" data-close="import-dialog">取消</button><button type="submit" class="button primary" id="import-submit" disabled>导入并评测</button></div>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close="import-dialog">取消</button><button type="submit" class="button primary" id="import-submit" disabled>保存套题</button></div>
     </form>
   </dialog>
 
@@ -186,10 +183,6 @@
       <div class="dialog-heading"><h2 id="teach-title">创建候选规则</h2><button type="button" class="close-dialog" data-close="teach-dialog" aria-label="关闭">×</button></div>
       <div class="source-box" id="teach-source"></div>
       <label class="stack">修正规则<textarea id="teach-text" rows="4" maxlength="500" required placeholder="写下后续任务应遵循的操作。"></textarea></label>
-      <div id="mock-rule-help">
-        <button type="button" class="text-button" id="fill-rule">使用 Mock 示例规则</button>
-        <p class="subtle">内置 Mock 只执行这条示例规则。自定义规则可通过导入执行记录验证。</p>
-      </div>
       <p class="dialog-error" id="teach-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close="teach-dialog">取消</button><button type="submit" class="button primary" id="teach-submit">创建候选</button></div>
     </form>

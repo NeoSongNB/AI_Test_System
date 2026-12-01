@@ -62,7 +62,7 @@ def compare(baseline, candidate, version, suite):
     source_case = next((case for case in suite["cases"] if case["case_id"] == target[0]), None)
     guards = [case for case in suite["cases"]
               if source_case and case["case_id"] != target[0] and case["input_ref"] != source_case["input_ref"]
-              and target[1] in case.get("guard_for", [])]
+              and case["input"] != source_case["input"] and target[1] in case.get("guard_for", [])]
     if not guards:
         unknowns.append("套题缺少不同输入的独立保护题。")
     for case in guards:

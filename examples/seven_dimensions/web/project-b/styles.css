@@ -66,11 +66,6 @@ code, pre, .run-id { font-family: Consolas, "SFMono-Regular", monospace; }
 .navigation a span { font-size: 20px; line-height: 1; width: 20px; text-align: center; }
 .navigation a:hover { background: #1e3554; color: white; }
 .navigation a[aria-current] { background: #274369; color: white; font-weight: 650; }
-.sidebar-footer { margin-top: auto; padding-top: 16px; border-top: 1px solid #334863; }
-.sidebar-footer a {
-  display: flex; justify-content: space-between; color: #bacbe0; padding: 7px 10px; border-radius: 7px; font-size: 13px;
-}
-.sidebar-footer a:hover { background: #1e3554; color: white; }
 .workspace { min-width: 0; }
 .utility-bar {
   min-height: 67px; display: flex; align-items: center; justify-content: space-between; gap: 14px;
@@ -254,8 +249,6 @@ dialog::backdrop { background: #13223a70; }
   .identity { padding: 0; }
   .identity strong { font-size: 15px; }
   .identity-mark { width: 32px; height: 32px; flex-basis: 32px; }
-  .sidebar-footer { grid-row: 1; grid-column: 2; border: 0; padding: 0; margin: 0; align-self: center; }
-  .sidebar-footer a { gap: 5px; padding-inline: 3px; font-size: 12px; }
   .navigation { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 5px; }
   .navigation a { min-height: 34px; padding: 4px 7px; font-size: 13px; gap: 5px; }
   .navigation a span { font-size: 17px; width: 17px; }
@@ -266,7 +259,6 @@ dialog::backdrop { background: #13223a70; }
   .page-intro { align-items: flex-start; flex-direction: column; gap: 12px; margin-bottom: 15px; }
   .page-intro p { font-size: 13px; }
   .workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .workflow[data-mode="offline"] li:last-child { grid-column: 1 / -1; }
   .panel-heading { padding-inline: 13px; }
   .workflow { padding-inline: 13px; }
   .side-column { grid-template-columns: 1fr; }

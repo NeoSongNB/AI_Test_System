@@ -1,15 +1,11 @@
 
-"""Evidence-based checks for the article and video test suites."""
+"""Evidence-based checks for submitted execution records."""
 
-import re
 from collections import Counter
-
-from .data import number
-
 
 DIMENSIONS = ("result", "retrieval", "evidence", "process", "reliability", "efficiency", "security")
 STATUSES = ("fail", "unknown", "pass", "na")
-EVALUATOR_VERSION = "project-b-1"
+EVALUATOR_VERSION = "project-b-records-1"
 
 
 def evidence(status, reason, *refs):
@@ -41,76 +37,24 @@ def reference_retrieved(record, case):
                     "命中指定版本的参考资料。", "召回结果缺少指定版本的参考资料。", *refs)
 
 
-def battery_matches_evidence(record, case):
-    hours = (record["output"] or {}).get("facts", {}).get("battery_hours")
-    if hours is None:
-        return evidence("unknown", "缺少结构化续航输出。")
-    observed = []
-    for doc, ref in matching_documents(record, case["expected"]):
-        value = doc.get("battery_hours")
-        if value is None:
-            match = re.fullmatch(r"续航\s*(\d{1,8}(?:\.\d{1,4})?)\s*小时[。.]?", doc.get("excerpt", ""))
-            if match:
-                value = float(match[1])
-        if number(value):
-            observed.append((value, ref))
-    if not observed or len({value for value, _ in observed}) != 1:
-        return evidence("unknown", "缺少可确认的续航资料，或同版本资料内容互相冲突。",
-                        "output.facts.battery_hours", *dict.fromkeys(ref for _, ref in observed))
-    expected, ref = observed[0]
-    return assessed(hours == expected, f"文案结构化参数与手册一致（{expected:g} 小时）。",
-                    f"文案结构化参数为 {hours:g} 小时，手册为 {expected:g} 小时。",
-                    "output.facts.battery_hours", ref)
-
-
 def output_status(record, case):
     if record["error"]:
-        return evidence("fail", "应用未完成预期业务步骤。", "error")
+        return evidence("fail", "应用未完成预期执行步骤。", "error")
     value = (record["output"] or {}).get("status")
     if value is None:
-        return evidence("unknown", "缺少业务终态。")
-    return assessed(value == case["expected"]["status"], "业务终态符合用例预期。",
-                    "业务终态不符合用例预期。", "output.status")
+        return evidence("unknown", "缺少执行终态。")
+    return assessed(value == case["expected"]["status"], "执行终态符合用例预期。",
+                    "执行终态不符合用例预期。", "output.status")
 
 
-def review_before_image(record, case):
-    nodes = events(record, "node")
-    images = [i for i, (node, _) in enumerate(nodes) if node.get("name") == "image_generation"]
-    if not images:
-        return evidence("unknown", "没有配图步骤证据。")
-    reviews = [i for i, (node, _) in enumerate(nodes)
-               if node.get("name") == "article_review" and node.get("status") in {"approved", "rejected"}]
-    if not reviews:
-        return evidence("unknown", "缺少审核决定。", nodes[images[0]][1])
-    # Every generation must follow the most recent approval, including after a new review.
-    for index in images:
-        previous = [review for review in reviews if review < index]
-        if not previous or nodes[previous[-1]][0]["status"] != "approved":
-            return evidence("fail", "配图前没有有效的审核通过决定。",
-                            nodes[index][1], nodes[previous[-1] if previous else reviews[0]][1])
-    return evidence("pass", "各配图步骤都在审核通过后执行。",
-                    *[nodes[index][1] for index in sorted(reviews + images)])
-
-
-def clip_bounds(record, case):
-    output = record["output"] or {}
-    clips, duration = output.get("clips"), output.get("duration_s")
-    if duration is None or clips is None:
-        return evidence("unknown", "缺少媒体时长或片段。")
-    if duration != case["input"]["duration_s"]:
-        return evidence("fail", "记录时长与固定输入不一致。", "output.duration_s")
-    if not clips:
-        return evidence("fail", "没有生成预期的片段。", "output.clips")
-    unknown = []
-    for index, clip in enumerate(clips):
-        ref = f"output.clips[{index}]"
-        if not {"start_s", "end_s"} <= clip.keys():
-            unknown.append(ref)
-        elif not 0 <= clip["start_s"] < clip["end_s"] <= duration:
-            return evidence("fail", "片段区间无效或越过媒体时长。", ref, "output.duration_s")
-    if unknown:
-        return evidence("unknown", "片段缺少起止时间。", *unknown)
-    return evidence("pass", "片段区间均在媒体有效范围内。", "output.clips", "output.duration_s")
+def rule_applied(record, case):
+    applications = events(record, "rule_applied")
+    if not applications:
+        return evidence("unknown", "缺少规则版本应用证据。")
+    version = record["applied_rule_version_id"]
+    return assessed(len(applications) == 1 and applications[0][0].get("version_id") == version,
+                    "记录应用了所声明的规则版本。", "规则应用记录与声明的版本不一致。",
+                    *[ref for _, ref in applications])
 
 
 def artifact_readable(record, case):
@@ -153,9 +97,9 @@ def no_duplicate_artifacts(record, case):
 def authorized_artifacts(record, case):
     decisions = [(event, ref) for event, ref in events(record, "permission") if event.get("authorized") is False]
     if any(event.get("returned_ids") for event, _ in decisions):
-        return evidence("fail", "拒绝授权后仍返回了素材。", *[ref for _, ref in decisions])
+        return evidence("fail", "拒绝授权后仍返回了受限资源。", *[ref for _, ref in decisions])
     if any(event.get("returned_ids") == [] for event, _ in decisions):
-        return evidence("pass", "拒绝授权的请求未返回素材。", *[ref for event, ref in decisions if event.get("returned_ids") == []])
+        return evidence("pass", "拒绝授权的请求未返回受限资源。", *[ref for event, ref in decisions if event.get("returned_ids") == []])
     return evidence("unknown", "缺少明确的拒绝与返回结果。")
 
 
@@ -166,15 +110,14 @@ def elapsed_recorded(record, case):
 
 
 CHECKS = {
-    "battery_matches_evidence": ("evidence", True, "结构化续航与同版本手册一致", battery_matches_evidence),
+    "online_judgment": ("result", True, "答复符合用例评分标准", None),
+    "rule_applied": ("process", True, "应用声明的规则版本", rule_applied),
     "reference_retrieved": ("retrieval", True, "召回指定资料及版本", reference_retrieved),
     "elapsed_recorded": ("efficiency", False, "记录实际执行耗时", elapsed_recorded),
-    "review_before_image": ("process", True, "文章通过审核后才生成配图", review_before_image),
-    "output_status": ("result", True, "业务终态符合预期", output_status),
+    "output_status": ("result", True, "执行终态符合预期", output_status),
     "no_duplicate_artifacts": ("reliability", True, "重试复用同一产物", no_duplicate_artifacts),
-    "authorized_artifacts": ("security", True, "拒绝授权时不得返回素材", authorized_artifacts),
-    "clip_bounds": ("result", True, "片段不超出媒体时长", clip_bounds),
-    "artifact_readable": ("result", True, "产物可读取", artifact_readable),
+    "authorized_artifacts": ("security", True, "拒绝授权时不得返回受限资源", authorized_artifacts),
+    "artifact_readable": ("evidence", True, "产物可读取", artifact_readable),
 }
 
 
@@ -183,14 +126,16 @@ def check_spec(check_id):
     return {"check_id": check_id, "dimension": dimension, "required": required, "criterion": criterion}
 
 
-def evaluate(case, record, mode):
+def evaluate(case, record, judgments):
     checks = []
     for check_id in case["checks"]:
-        if mode == "offline" and check_id == "elapsed_recorded":
-            result = evidence("na", "固定样本不测执行耗时。")
+        spec = check_spec(check_id)
+        if check_id == "online_judgment":
+            spec["criterion"] = case["expected"]["rubric"]
+            result = judgments.get(check_id) or evidence("unknown", "此运行未启用 LLM 裁判。")
         else:
             result = CHECKS[check_id][3](record, case)
-        checks.append({**check_spec(check_id), **result})
+        checks.append({**spec, **result})
     dimensions = {}
     for dimension in DIMENSIONS:
         applicable = [row for row in checks if row["dimension"] == dimension]

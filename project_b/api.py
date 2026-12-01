@@ -7,9 +7,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from .data import WORKFLOWS
-from .mock_article import make_submission
-from .service import MODES, RULE_STATES, RUN_STATES, fields
+from .service import RULE_STATES, RUN_MODES, RUN_STATES
 from .store import ApiError, invalid, missing
 
 
@@ -79,7 +77,7 @@ def request_key(handler):
 def read_route(backend, path, query):
     if path == "/suites":
         args = parameters(query, ("workflow", "offset", "limit"))
-        return backend.list_suites(choice(args, "workflow", WORKFLOWS), *page(args))
+        return backend.list_suites(choice(args, "workflow", backend.workflows), *page(args))
     if match := SUITE_PATH.fullmatch(path):
         suite_id, version, case_id = match.groups()
         if case_id is not None:
@@ -89,8 +87,8 @@ def read_route(backend, path, query):
 
     if path == "/runs":
         args = parameters(query, ("suite_id", "workflow", "mode", "status", "offset", "limit"))
-        choice(args, "workflow", WORKFLOWS)
-        choice(args, "mode", MODES)
+        choice(args, "workflow", backend.workflows)
+        choice(args, "mode", RUN_MODES)
         choice(args, "status", RUN_STATES)
         pagination = page(args)
         return backend.list_runs(args, *pagination)
@@ -106,11 +104,11 @@ def read_route(backend, path, query):
 
     if path == "/rule-versions":
         args = parameters(query, ("workflow", "status", "offset", "limit"))
-        return backend.list_rules(choice(args, "workflow", WORKFLOWS, required=True),
+        return backend.list_rules(choice(args, "workflow", backend.workflows, required=True),
                                   choice(args, "status", RULE_STATES), *page(args))
     if (match := RULE_PATH.fullmatch(path)) and match[2] is None:
         args = parameters(query, ("workflow",) if match[1] == "active" else ())
-        return backend.rule_version(match[1], choice(args, "workflow", WORKFLOWS, required=match[1] == "active"))
+        return backend.rule_version(match[1], choice(args, "workflow", backend.workflows, required=match[1] == "active"))
     if path == "/comparisons":
         args = parameters(query, ("baseline_run_id", "candidate_run_id"))
         if not all(args.get(key) for key in ("baseline_run_id", "candidate_run_id")):
@@ -120,21 +118,10 @@ def read_route(backend, path, query):
 
 
 def write_route(backend, path, handler):
+    if path == "/suites":
+        return backend.register_suite(read_body(handler))
     if path == "/runs":
         return backend.start(read_body(handler), request_key(handler))
-    if path == "/mock/article-records":
-        # Prepare records for review or submission. This route does not persist a run.
-        payload = read_body(handler)
-        fields(payload, ("suite_id", "suite_version", "rule_version_id"))
-        with backend.lock:
-            suite = backend.suite(payload["suite_id"], payload["suite_version"])
-            if suite["suite_id"] != "article-smoke":
-                raise invalid("内置 Mock 只支持图文演示套题。")
-            version = backend.rule_version(payload["rule_version_id"], "article")
-            if version["id"] != payload["rule_version_id"]:
-                raise invalid("请先读取并固定规则版本。")
-            cases = backend.list_cases(suite["suite_id"], suite["suite_version"], 0, 100)["items"]
-        return 200, make_submission(suite["suite_id"], suite["suite_version"], cases, version)
     if path == "/rule-versions":
         return backend.create_candidate(read_body(handler), request_key(handler))
     if (match := RULE_PATH.fullmatch(path)) and match[2] is not None:

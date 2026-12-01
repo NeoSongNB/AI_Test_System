@@ -4,12 +4,11 @@
 const $ = (id) => document.getElementById(id);
 const prefix = "/api/v1";
 const pageSize = 15;
-const mockRule = "写产品参数前核对本次召回的资料版本，资料不支持时省略该参数。";
 const labels = {
   pass: "通过", fail: "失败", unknown: "证据不足", na: "不适用",
   queued: "待执行", running: "运行中", completed: "已完成", failed: "执行失败",
   active: "已生效", candidate: "候选", archived: "已归档", inconclusive: "无法确认",
-  mock: "Mock", offline: "离线样本", article: "图文", video: "视频",
+  records: "执行记录", live: "在线", offline: "离线", mock: "模拟",
 };
 const views = {
   workbench: ["自进化评测工作台", "运行套题、核对失败证据，再用回归结果验证修正规则。"],
@@ -24,7 +23,7 @@ const state = {
   view: "workbench", suites: [], suite: null, cases: [], active: null, candidate: null, candidates: [],
   runs: [], history: null, versions: null, version: null, historyOffset: 0, versionOffset: 0,
   report: null, run: null, detail: null, reference: null, comparison: null, busy: false,
-  teaching: null, activation: null, imported: null,
+  teaching: null, activation: null, imported: null, importVersion: null, submitRun: null,
 };
 let retryAction = null;
 
@@ -152,11 +151,9 @@ function renderNavigation() {
 
 function syncControls() {
   const { busy, suite, active } = state;
-  const runnable = suite?.suite_id === "article-smoke" || suite?.suite_id === "video-smoke";
   $("suite-select").disabled = busy || !state.suites.length;
-  $("import-open").disabled = busy || !suite;
-  $("run-active").disabled = busy || !active || !runnable;
-  $("run-active").hidden = !!suite && !runnable;
+  $("import-open").disabled = busy;
+  $("run-active").disabled = busy || !active || !suite;
   $("compare-submit").disabled = busy || state.runs.length < 2;
   $("retry").disabled = busy;
   for (const control of document.querySelectorAll("dialog button, dialog textarea, dialog input")) {
@@ -180,6 +177,7 @@ async function loadRules(preferredCandidate = state.candidate?.id) {
 }
 
 async function loadHistory() {
+  if (!state.suite) return;
   const filters = { suite_id: state.suite.suite_id, offset: state.historyOffset, limit: pageSize };
   if ($("history-filter").value) filters.status = $("history-filter").value;
   state.history = await api(`/runs?${query(filters)}`);
@@ -192,6 +190,7 @@ async function loadRuns() {
 }
 
 async function loadVersions(chosen = state.version?.id) {
+  if (!state.suite) return;
   const filters = { workflow: state.suite.workflow, offset: state.versionOffset, limit: pageSize };
   const versions = await api(`/rule-versions?${query(filters)}`);
   const selected = versions.items.find((item) => item.id === chosen) || versions.items[0];
@@ -218,8 +217,7 @@ async function selectSuite(suite, loadLatest = true) {
 async function loadInitial() {
   try {
     state.suites = (await api("/suites?limit=100")).items;
-    if (!state.suites.length) throw new RequestError("当前没有可运行的测试套题。");
-    await selectSuite(state.suites.find((item) => item.workflow === "article") || state.suites[0]);
+    if (state.suites.length) await selectSuite(state.suites[0]);
     statusConnection("online", "本地服务已连接");
   } catch (error) {
     statusConnection("offline", "读取服务失败");
@@ -234,25 +232,21 @@ function caseStatus(row) {
 
 const failedCheck = (detail) => detail?.checks.find((check) => check.status === "fail");
 function canTeach(detail) {
-  return state.report?.mode === "mock" && state.report.rule_version_id === state.active?.id && !!failedCheck(detail);
+  return state.report?.mode === "records"
+    && state.report.rule_version_id === state.active?.id && !!failedCheck(detail);
 }
 
 function renderWorkflow() {
   if (!state.suite) return;
-  $("workflow-scope").textContent = `${label(state.suite.workflow)}工作流 · 套题 v${state.suite.suite_version}`;
-  const offline = state.suite.workflow === "video";
-  const workflow = offline ? [
-    ["读取样本", "固定视频证据"], ["执行评测", "检查片段与产物"], ["核对证据", "查看结论与轨迹"],
-  ] : [
-    ["运行基线", "使用当前生效版本"], ["补教规则", "从失败检查项创建候选"],
-    ["对比回归", "用同一套题验证修正"], ["确认启用", "后续任务加载新的生效版本"],
+  $("workflow-scope").textContent = "套题 v" + state.suite.suite_version;
+  const workflow = [
+    ["提交基线记录", "使用当前生效版本"], ["补教规则", "从失败检查项创建候选"],
+    ["对比回归", "用同一套题验证修正"], ["确认启用", "更新当前生效规则版本"],
   ];
   let progress = 0;
-  if (offline) progress = state.report ? 2 : state.run ? 1 : 0;
-  else if (state.candidate) progress = state.comparison?.result.gate === "pass" ? 3 : 2;
+  if (state.candidate) progress = state.comparison?.result.gate === "pass" ? 3 : 2;
   else if (state.report?.cases.some(canTeach)) progress = 1;
   else if (state.active?.validation_run_id) progress = 4;
-  $("workflow-steps").dataset.mode = offline ? "offline" : "mock";
   $("workflow-steps").innerHTML = workflow.map(([name, hint], index) => `
     <li ${index === progress ? 'aria-current="step"' : ""} data-done="${index < progress}">
       <span class="step-marker" aria-hidden="true">${index < progress ? "✓" : index + 1}</span>
@@ -264,7 +258,7 @@ function renderResults() {
   const { report, run, cases, detail } = state;
   $("results-meta").textContent = run
     ? `${label(run.mode)} · ${run.rule_version_id} · ${short(run.run_id)}`
-    : state.suite ? `${state.suite.title} · ${state.suite.case_count} 道用例` : "正在读取套题…";
+    : state.suite ? `${state.suite.title} · ${state.suite.case_count} 道用例` : "暂无套题";
   const reportLink = $("report-link");
   reportLink.hidden = !report;
   if (report) reportLink.href = `${prefix}/runs/${escId(report.run_id)}/report?format=html`;
@@ -280,7 +274,7 @@ function renderResults() {
     const { checks, pass_rate, decidable_coverage } = report.summary;
     $("summary").innerHTML = ["pass", "fail", "unknown", "na"].map((key) =>
       badge(key, `${label(key)} ${checks[key]}`)).join("") +
-      `<span class="subtle">通过率 ${percent(pass_rate)} · 覆盖率 ${percent(decidable_coverage)}</span>`;
+      `<span class="subtle">检查项通过率 ${percent(pass_rate)} · 可判定覆盖率 ${percent(decidable_coverage)}</span>`;
   }
   $("case-rows").innerHTML = cases.map((item) => {
     const row = report?.cases.find((entry) => entry.case_id === item.case_id);
@@ -292,11 +286,11 @@ function renderResults() {
       <td><button class="text-button" type="button" data-action="${row ? "case" : "spec"}"
         data-id="${e(item.case_id)}">${row ? "查看证据" : "查看标准"}<span class="sr-only"> · ${e(item.title)}</span></button></td>
     </tr>`;
-  }).join("") || `<tr><td class="empty-cell" colspan="4">套题尚未加载。</td></tr>`;
-  $("results-note").hidden = !!report;
+  }).join("") || `<tr><td class="empty-cell" colspan="4">导入套题后可查看用例和评分标准。</td></tr>`;
+  $("results-note").hidden = !!report || !state.suite;
   $("results-note").textContent = run?.status === "failed"
     ? run.error?.message || "这次运行失败。"
-    : "执行套题后可查看每个检查项的判定和证据。";
+    : "提交执行记录后，可查看各检查项的判定与证据。";
 }
 
 function resolveReference(row, reference) {
@@ -324,7 +318,8 @@ function renderEvidence() {
     ${check.evidence_refs?.length ? `<div class="evidence-refs">${check.evidence_refs.map((ref) =>
       `<button type="button" data-action="reference" data-id="${e(ref)}">${e(ref)}</button>`).join("")}</div>` : ""}</li>`).join("");
   const data = evaluated
-    ? Object.fromEntries(["output", "trace", "metrics", "artifacts", "error"].map((key) => [key, detail[key]])) : detail.expected;
+    ? Object.fromEntries(["output", "trace", "artifacts", "metrics", "judge", "error"]
+      .map((key) => [key, detail[key]])) : detail.expected;
   const location = reference && evaluated ? resolveReference(detail, reference) : undefined;
   const source = report && evaluated ? `<p class="panel-note">规则 ${e(detail.applied_rule_version_id)} · 环境 ${e(detail.environment_id)}</p>` : "";
   $("evidence-content").innerHTML = `<ul class="check-list">${checks}</ul>
@@ -359,12 +354,11 @@ function renderRules() {
       <label for="candidate-select">待验证规则</label><select id="candidate-select">${candidates.map((item) =>
         `<option value="${e(item.id)}" ${item.id === candidate.id ? "selected" : ""}>${e(item.id)}</option>`).join("")}</select>
       <p class="candidate-note">${e(note)}</p>
-      ${state.suite.suite_id === "article-smoke" ? `<button type="button" class="button primary full"
-        data-action="run-candidate">运行候选 Mock</button>` : ""}
+      <button type="button" class="button primary full" data-action="run-candidate">导入候选记录</button>
     </div>`;
   } else if (report?.cases.some(canTeach)) {
     content += `<button type="button" class="button secondary full" data-action="teach-first">从失败项补教</button>`;
-  } else if (state.suite?.workflow === "article" && !report) {
+  } else if (state.suite && !report) {
     content += `<p class="candidate-note">基线运行后，可从失败检查项创建候选规则。</p>`;
   }
   $("candidate-controls").innerHTML = content;
@@ -437,10 +431,9 @@ function renderVersions() {
 function render() {
   renderNavigation();
   $("suite-select").innerHTML = state.suites.map((suite) =>
-    `<option value="${e(suiteKey(suite))}">${e(label(suite.workflow))} / ${e(suite.title)}</option>`).join("") ||
+    `<option value="${e(suiteKey(suite))}">${e(suite.title)} · v${e(suite.suite_version)}</option>`).join("") ||
     "<option>暂无套题</option>";
   if (state.suite) $("suite-select").value = suiteKey(state.suite);
-  $("run-label").textContent = state.suite?.workflow === "video" ? "运行视频离线样本" : "运行图文 Mock";
   renderWorkflow();
   renderResults();
   renderEvidence();
@@ -480,7 +473,7 @@ async function compareCandidate() {
 }
 
 async function followRun(job) {
-  const deadline = Date.now() + 35000;
+  const deadline = Date.now() + 120000;
   while (Date.now() < deadline) {
     const status = await api(`/runs/${escId(job.run_id)}`);
     if (["completed", "failed"].includes(status.status)) {
@@ -491,35 +484,18 @@ async function followRun(job) {
       return;
     }
     setNotice(`评测进行中 · ${status.finished_cases} / ${status.total_cases} 道用例`);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   throw new RequestError("运行尚未完成。重试可继续查询同一次运行。");
 }
 
-function submissionJob(prepare) {
+function submissionJob(payload) {
   const key = crypto.randomUUID();
-  let payload = null;
   let job = null;
   return async () => {
-    payload ??= await prepare();
     job ??= await api("/runs", payload, key);
     await followRun(job);
   };
-}
-
-function runSuite(version) {
-  const { suite } = state;
-  const base = { suite_id: suite.suite_id, suite_version: suite.suite_version, rule_version_id: version.id };
-  const prepare = suite.suite_id === "video-smoke"
-    ? () => ({ ...base, mode: "offline", fixture_id: "demo", judge_profile: "off" })
-    : () => api("/mock/article-records", base);
-  const submit = submissionJob(prepare);
-  return action(async () => {
-    state.comparison = null;
-    await submit();
-    navigate("workbench");
-  }, { progress: `正在运行 ${version.id}…`, success: `评测完成 · ${version.id}`, retry: true,
-    focus: version.id === state.candidate?.id ? "comparison-title" : null });
 }
 
 function showTeach(check, detail) {
@@ -529,7 +505,6 @@ function showTeach(check, detail) {
   $("teach-source").textContent = `${titleFor(detail.case_id)} / ${check.criterion}`;
   $("teach-text").value = "";
   $("teach-error").hidden = true;
-  $("mock-rule-help").hidden = state.suite.suite_id !== "article-smoke";
   $("teach-dialog").showModal();
   $("teach-text").focus();
 }
@@ -545,37 +520,49 @@ function showActivation() {
   $("activate-form").querySelector(".dialog-actions [data-close]").focus();
 }
 
-function openImport() {
-  state.imported = null;
+function openImport(version = null) {
+  Object.assign(state, { importVersion: version, imported: null, submitRun: null });
   $("import-form").reset();
   $("import-preview").hidden = true;
   $("import-error").hidden = true;
+  $("import-title").textContent = version ? "导入执行记录" : "导入套题";
+  $("import-file-label").textContent = version ? "选择执行记录 JSON" : "选择套题 JSON";
+  $("import-suite-help").hidden = !!version;
+  $("import-records-help").hidden = !version;
+  $("import-submit").textContent = version ? "提交评测" : "保存套题";
   syncControls();
   $("import-dialog").showModal();
 }
 
 async function readImport() {
   const file = $("import-file").files[0];
-  state.imported = null;
+  Object.assign(state, { imported: null, submitRun: null });
   $("import-preview").hidden = true;
   await action(async () => {
     if (!file) return;
-    if (file.size > 1024 * 1024) throw new RequestError("文件超过 1 MiB，请缩减执行记录。");
+    const version = state.importVersion;
+    if (file.size > 1024 * 1024) throw new RequestError("文件超过 1 MiB。");
     let payload;
     try {
       payload = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
     } catch {
       throw new RequestError("无法读取 JSON 文件，请检查文件格式。");
     }
-    if (!payload || payload.mode !== "mock" || !Array.isArray(payload.records)) {
-      throw new RequestError("请选择包含 records 的 Mock 评测提交 JSON。");
+    if (version) {
+      const suite = state.suite;
+      if (!Array.isArray(payload?.records) || payload.suite_id !== suite.suite_id
+          || payload.suite_version !== suite.suite_version || payload.rule_version_id !== version.id) {
+        throw new RequestError("执行记录须与当前选择的套题及规则版本 " + version.id + " 一致。");
+      }
+      state.submitRun = submissionJob(payload);
+      $("import-preview").textContent = version.id + " · " + payload.records.length + " 条执行记录";
+    } else {
+      if (typeof payload?.title !== "string" || !Array.isArray(payload.cases)) {
+        throw new RequestError("请选择包含标题和用例列表的套题 JSON。");
+      }
+      $("import-preview").textContent = payload.title + " · " + payload.cases.length + " 道用例";
     }
-    const suite = state.suites.find((item) => item.suite_id === payload.suite_id && item.suite_version === payload.suite_version);
-    if (!suite || typeof payload.rule_version_id !== "string") {
-      throw new RequestError("文件必须包含已登记的套题版本和实际规则版本。");
-    }
-    state.imported = { submit: submissionJob(() => payload), suite };
-    $("import-preview").textContent = `${suite.title} · ${payload.rule_version_id} · ${payload.records.length} 条记录`;
+    state.imported = payload;
     $("import-preview").hidden = false;
   }, { target: "import-error" });
 }
@@ -584,14 +571,10 @@ $("suite-select").addEventListener("change", (event) => {
   const suite = state.suites.find((item) => suiteKey(item) === event.target.value);
   if (suite) action(() => selectSuite(suite), { progress: "正在读取套题…", retry: true });
 });
-$("run-active").addEventListener("click", () => runSuite(state.active));
-$("import-open").addEventListener("click", openImport);
+$("run-active").addEventListener("click", () => openImport(state.active));
+$("import-open").addEventListener("click", () => openImport());
 $("import-file").addEventListener("change", readImport);
 $("retry").addEventListener("click", () => retryAction?.());
-$("fill-rule").addEventListener("click", () => {
-  $("teach-text").value = mockRule;
-  $("teach-text").focus();
-});
 
 $("candidate-controls").addEventListener("change", (event) => {
   if (event.target.id !== "candidate-select") return;
@@ -606,14 +589,24 @@ $("candidate-controls").addEventListener("change", (event) => {
 $("import-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!state.imported) return;
-  const { suite, submit } = state.imported;
+  const payload = state.imported;
+  if (state.submitRun) {
+    action(async () => {
+      state.comparison = null;
+      await state.submitRun();
+      $("import-dialog").close();
+      navigate("workbench");
+    }, { target: "import-error", success: "执行记录评测完成。" });
+    return;
+  }
   action(async () => {
-    if (suiteKey(suite) !== suiteKey(state.suite)) await selectSuite(suite, false);
-    state.comparison = null;
-    await submit();
+    const saved = await api("/suites", payload);
+    const suite = { ...saved, case_count: payload.cases.length };
+    state.suites = [suite, ...state.suites.filter((row) => suiteKey(row) !== suiteKey(suite))];
+    await selectSuite(suite);
     $("import-dialog").close();
     navigate("workbench");
-  }, { target: "import-error", success: "导入的记录已完成评测。" });
+  }, { target: "import-error", success: "套题已保存。" });
 });
 
 $("teach-form").addEventListener("submit", (event) => {
@@ -688,7 +681,7 @@ document.addEventListener("click", (event) => {
   }
   if (state.busy) return;
   const { action: kind, id } = target.dataset;
-  if (kind === "run-candidate") runSuite(state.candidate);
+  if (kind === "run-candidate") openImport(state.candidate);
   if (kind === "activate") showActivation();
   if (kind === "teach") showTeach(state.detail.checks.find((check) => check.check_id === id), state.detail);
   if (kind === "teach-first") {

@@ -2,21 +2,53 @@
 """Project B checks exercised through the existing HTTP server."""
 
 import copy
+import http.client
+import json
+import os
+import time
 import sys
 import threading
 import unittest
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from project_b import service
-from project_b.demo import PREFIX, request, run_demo, target_status, wait_for_report
-from project_b.mock_article import TEACHING_RULE, make_submission
 from project_b.store import read_json, write_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "seven_dimensions"))
-from server import RunManager, create_server
+from server import create_server
+
+
+PREFIX = "/api/v1"
+SUITE = {
+    "suite_id": "checks", "suite_version": "1", "title": "Checks",
+    "cases": [
+        {"case_id": "target", "title": "Target", "input": "input-1", "checks": ["output_status"],
+         "expected": {"status": "complete"}},
+        {"case_id": "guard", "title": "Guard", "input": "input-2", "checks": ["output_status"],
+         "expected": {"status": "complete"}, "guard_for": ["output_status"]},
+    ],
+}
+
+
+def request(port, method, path, body=None, key=None, expected=200, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}", **(headers or {})}
+    if key:
+        headers["Idempotency-Key"] = key
+    with closing(conn):
+        conn.request(method, path, json.dumps(body).encode() if body is not None else None, headers)
+        response = conn.getresponse()
+        raw = response.read()
+        data = json.loads(raw) if "application/json" in response.headers.get("Content-Type", "") else raw
+        if response.status != expected:
+            raise AssertionError((response.status, expected, data))
+        return data
 
 
 class ProjectBTests(unittest.TestCase):
@@ -29,7 +61,7 @@ class ProjectBTests(unittest.TestCase):
         self.start_server()
 
     def start_server(self):
-        self.server = create_server(port=0, manager=RunManager(self.root / "legacy"), project_b_data=self.root)
+        self.server = create_server(port=0, project_b_data=self.root)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         self.thread.start()
 
@@ -47,15 +79,34 @@ class ProjectBTests(unittest.TestCase):
         return request(self.server.server_port, "POST", PREFIX + path, body, key, expected)
 
     def wait(self, run_id):
-        return wait_for_report(self.server.server_port, run_id)
+        for _ in range(200):
+            status = self.get(f"/runs/{run_id}")
+            if status["status"] == "completed":
+                return self.get(f"/runs/{run_id}/report")
+            if status["status"] == "failed":
+                self.fail(status)
+            time.sleep(0.01)
+        self.fail("Run did not finish")
 
-    def active(self, workflow="article"):
+    def active(self, workflow="agent-checks"):
         return self.get(f"/rule-versions/active?workflow={workflow}")
 
     def submission(self, version=None):
-        cases = self.get("/suites/article-smoke/versions/1/cases")["items"]
+        self.post("/suites", SUITE, None, expected=200 if self.get("/suites")["total"] else 201)
+        cases = self.get("/suites/checks/versions/1/cases")["items"]
         self.assertTrue(all(set(row) == {"case_id", "title", "input", "input_ref"} for row in cases))
-        return make_submission("article-smoke", "1", cases, version or self.active())
+        version = version or self.active()
+        records = []
+        for case in cases:
+            trace = [{"id": "rule", "seq": 0, "type": "rule_applied",
+                      "data": {"version_id": version["id"], "rule_count": len(version["rules"])}}]
+            records.append({
+                "case_id": case["case_id"], "input_ref": case["input_ref"], "workflow": version["workflow"],
+                "applied_rule_version_id": version["id"], "source_task_id": uuid4().hex, "environment_id": "test",
+                "output": {"status": "complete" if version["rules"] or case["case_id"] == "guard" else "partial"},
+                "trace": trace, "metrics": {}, "artifacts": [], "error": None,
+            })
+        return {"suite_id": "checks", "suite_version": "1", "rule_version_id": version["id"], "records": records}
 
     def baseline_and_candidate(self, name="candidate"):
         baseline = self.wait(self.post("/runs", self.submission(), "baseline")["run_id"])
@@ -64,8 +115,8 @@ class ProjectBTests(unittest.TestCase):
 
     def teach(self, baseline, key):
         return self.post("/rule-versions", {
-            "parent_id": baseline["rule_version_id"], "text": TEACHING_RULE, "source": {
-                "run_id": baseline["run_id"], "case_id": "product_claim", "check_id": "battery_matches_evidence",
+            "parent_id": baseline["rule_version_id"], "text": "Complete the requested output.", "source": {
+                "run_id": baseline["run_id"], "case_id": "target", "check_id": "output_status",
             },
         }, key, expected=201)
 
@@ -73,19 +124,21 @@ class ProjectBTests(unittest.TestCase):
         pairs = {"baseline_run_id": baseline["run_id"], "candidate_run_id": candidate["run_id"]}
         return self.get(f"/comparisons?{urlencode(pairs)}"), pairs
 
-    def test_mock_end_to_end(self):
-        result = run_demo(self.server.server_port, self.root)
-        self.assertEqual((result["baseline"], result["candidate"], result["following"]), ("fail", "pass", "pass"))
-        self.assertEqual(self.active()["id"], result["active_rule_version_id"])
-        self.assertEqual(self.active("video")["id"], "video-v1")
-        archived = self.get("/rule-versions?workflow=article&status=archived")
-        self.assertEqual([row["id"] for row in archived["items"]], ["article-v1"])
-        details = self.get(f"/runs/{result['baseline_run_id']}/cases/product_claim")
-        self.assertEqual(details["output"]["facts"]["battery_hours"], 12)
-        self.assertEqual(details["checks"][0]["evidence_refs"], ["output.facts.battery_hours", "trace:t2"])
-        history = self.get("/runs?workflow=article&mode=mock&status=completed&limit=1")
-        self.assertEqual(history["total"], 3)
-        self.assertEqual(history["items"][0]["run_id"], result["following_run_id"])
+    def test_run_and_activation_end_to_end(self):
+        baseline, version = self.baseline_and_candidate()
+        candidate = self.wait(self.post("/runs", self.submission(version), "candidate-run")["run_id"])
+        comparison, pairs = self.compare(baseline, candidate)
+        self.assertEqual(comparison["gate"], "pass")
+        activated = self.post(f"/rule-versions/{version['id']}/activate", pairs, "activate", expected=200)
+        self.assertEqual(self.active()["id"], activated["active_id"])
+        archived = self.get("/rule-versions?workflow=agent-checks&status=archived")
+        self.assertEqual([row["id"] for row in archived["items"]], ["agent-checks-v1"])
+        details = self.get(f"/runs/{baseline['run_id']}/cases/target")
+        self.assertEqual(details["output"]["status"], "partial")
+        self.assertEqual(details["checks"][0]["evidence_refs"], ["output.status"])
+        history = self.get("/runs?workflow=agent-checks&mode=records&status=completed&limit=1")
+        self.assertEqual(history["total"], 2)
+        self.assertEqual(history["items"][0]["run_id"], candidate["run_id"])
 
     def test_input_validation_and_idempotency_across_restart(self):
         payload = self.submission()
@@ -98,8 +151,8 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(self.post("/runs", payload, "same"), job)
         self.assertEqual(self.teach(baseline, "same"), version)
         self.assertEqual(self.get(f"/runs/{job['run_id']}/report"), baseline)
-        spec = self.get("/suites/article-smoke/versions/1/cases/product_claim/spec")
-        self.assertEqual(spec["expected"]["document_version"], "2")
+        spec = self.get("/suites/checks/versions/1/cases/target/spec")
+        self.assertEqual(spec["expected"]["status"], "complete")
 
         changed = copy.deepcopy(payload)
         changed["records"][0]["trace"].append(changed["records"][0]["trace"][0])
@@ -108,19 +161,15 @@ class ProjectBTests(unittest.TestCase):
         changed["records"].pop()
         self.post("/runs", changed, "reusable", expected=422)
         changed = copy.deepcopy(payload)
-        changed["records"][0]["applied_rule_version_id"] = "article-wrong"
+        changed["records"][0]["applied_rule_version_id"] = "wrong-version"
         self.post("/runs", changed, "reusable", expected=422)
         self.wait(self.post("/runs", payload, "reusable")["run_id"])
 
-    def test_video_offline_evidence_and_comparison_guard(self):
-        payload = {"suite_id": "video-smoke", "suite_version": "1", "mode": "offline",
-                   "rule_version_id": "video-v1", "fixture_id": "demo"}
-        report = self.wait(self.post("/runs", payload, "offline")["run_id"])
-        self.assertEqual([row["dimensions"]["result"] for row in report["cases"]], ["pass", "fail", "unknown"])
-        self.assertEqual(report["cases"][0]["dimensions"]["security"], "na")
-        comparison, _ = self.compare(report, report)
-        self.assertEqual(comparison["gate"], "inconclusive")
-        self.assertTrue(any("固定样本" in reason for reason in comparison["reasons"]))
+    def test_removed_execution_modes_cannot_create_runs(self):
+        payload = self.submission()
+        for mode in ("offline", "mock", "live"):
+            self.post("/runs", {**payload, "mode": mode}, mode, expected=422)
+        self.assertEqual(self.get("/runs")["total"], 0)
 
     def test_regression_fails_or_stays_inconclusive_on_unproven_changes(self):
         baseline, version = self.baseline_and_candidate()
@@ -129,9 +178,9 @@ class ProjectBTests(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 payload = self.submission(version)
                 if scenario == "guard":
-                    payload["records"][1]["output"]["facts"]["battery_hours"] = 17
+                    payload["records"][1]["output"]["status"] = "partial"
                 elif scenario == "evidence":
-                    payload["records"][0]["output"]["facts"] = {}
+                    payload["records"][0]["output"] = None
                 elif scenario == "environment":
                     for row in payload["records"]:
                         row["environment_id"] = "other-environment"
@@ -142,7 +191,7 @@ class ProjectBTests(unittest.TestCase):
                 self.assertEqual(comparison["gate"], expected)
                 result = self.post(f"/rule-versions/{version['id']}/activate", pairs, scenario, expected=409)
                 self.assertEqual(result["error"]["code"], "REGRESSION_NOT_PASSED")
-        self.assertEqual(self.active()["id"], "article-v1")
+        self.assertEqual(self.active()["id"], "agent-checks-v1")
 
     def test_activation_race_and_replay(self):
         baseline, version = self.baseline_and_candidate()
@@ -162,16 +211,16 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(self.post(path, runs[0][1], "release", expected=200), first)
         self.assertEqual(self.active()["id"], first["active_id"])
 
-    def test_pending_work_shares_legacy_slot_and_busy_keys_can_retry(self):
+    def test_pending_work_holds_slot_and_busy_keys_can_retry(self):
         begin, release = threading.Event(), threading.Event()
         payload = self.submission()
         real_evaluate = service.evaluate
 
-        def paused(case, record, mode):
+        def paused(case, record, judgments):
             begin.set()
             if not release.wait(5):
                 raise TimeoutError("test did not free execution slot")
-            return real_evaluate(case, record, mode)
+            return real_evaluate(case, record, judgments)
 
         with patch.object(service, "evaluate", side_effect=paused):
             first = self.post("/runs", payload, "first")
@@ -181,9 +230,7 @@ class ProjectBTests(unittest.TestCase):
                 self.assertEqual(busy["error"]["code"], "RUN_BUSY")
                 self.assertEqual(self.post("/runs", payload, "first"), first)
                 self.get(f"/runs/{first['run_id']}/report", expected=409)
-                self.get(f"/runs/{first['run_id']}/cases/product_claim", expected=409)
-                request(self.server.server_port, "POST", "/api/runs",
-                        {"case_id": "normal", "mode": "offline"}, expected=409)
+                self.get(f"/runs/{first['run_id']}/cases/target", expected=409)
             finally:
                 release.set()
             self.wait(first["run_id"])
@@ -202,36 +249,155 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual((persisted["status"], persisted["error"]["code"]), ("failed", "INTERRUPTED"))
         self.assertEqual(self.post("/runs", payload, "interrupted"), job)
         self.get(f"/runs/{job['run_id']}/report", expected=409)
-        result = self.get(f"/runs/{job['run_id']}/cases/product_claim")
+        result = self.get(f"/runs/{job['run_id']}/cases/target")
         self.assertEqual(result["checks"][0]["status"], "fail")
 
-    def test_html_escapes_untrusted_text_and_keeps_mock_label(self):
+    def test_html_escapes_untrusted_text(self):
         payload = self.submission()
         payload["records"][0]["output"]["text"] = "<script>alert('demo')</script>"
         job = self.post("/runs", payload, "html")
-        self.assertEqual(target_status(self.wait(job["run_id"])), "fail")
+        self.assertEqual(self.wait(job["run_id"])["cases"][0]["checks"][0]["status"], "fail")
         report = self.get(f"/runs/{job['run_id']}/report?format=html")
         self.assertIn(b"&lt;script&gt;", report)
         self.assertNotIn(b"<script>", report)
-        self.assertIn(b"mock", report)
+        self.assertIn(b"records", report)
 
-    def test_workbench_assets_and_mock_submission(self):
+    def test_empty_store_workbench_assets_and_removed_routes(self):
         port = self.server.server_port
-        self.assertIn('/project-b'.encode(), request(port, "GET", "/"))
-        self.assertIn("自进化评测工作台".encode(), request(port, "GET", "/project-b"))
+        self.assertEqual(self.get("/suites")["items"], [])
+        self.assertEqual(self.get("/runs")["items"], [])
+        self.assertEqual(list((self.root / "rules").iterdir()), [])
+        self.assertEqual(request(port, "GET", "/"), request(port, "GET", "/project-b"))
+        self.assertIn("自进化评测工作台".encode(), request(port, "GET", "/"))
         self.assertTrue(request(port, "GET", "/project-b/app.js"))
         self.assertTrue(request(port, "GET", "/project-b/styles.css"))
-        payload = {"suite_id": "article-smoke", "suite_version": "1", "rule_version_id": self.active()["id"]}
-        first = self.post("/mock/article-records", payload, None, expected=200)
-        second = self.post("/mock/article-records", payload, None, expected=200)
-        self.assertEqual(self.get("/runs")["total"], 0)
-        self.assertEqual(first["mode"], "mock")
-        self.assertEqual(len(first["records"]), 3)
-        self.assertTrue({row["source_task_id"] for row in first["records"]}.isdisjoint(
-            row["source_task_id"] for row in second["records"]))
-        self.post("/mock/article-records", {**payload, "suite_id": "video-smoke"}, None, expected=422)
-        run = self.wait(self.post("/runs", first, "from-workbench")["run_id"])
-        self.assertEqual(target_status(run), "fail")
+        for route in ("/api/cases", "/api/config", "/app.js", "/docs/demo/"):
+            request(port, "GET", route, expected=404)
+        self.post("/online-config", {}, None, expected=404)
+
+    def test_host_and_origin_are_checked(self):
+        port = self.server.server_port
+        request(port, "GET", PREFIX + "/suites", expected=403, headers={"Host": f"example.org:{port}"})
+        request(port, "POST", PREFIX + "/suites", SUITE, expected=403, headers={"Origin": "http://example.org"})
+        self.assertEqual(self.get("/suites")["total"], 0)
+
+    def test_suite_registration_replay_version_conflict_and_validation(self):
+        self.post("/suites", SUITE, None, expected=201)
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.get("/suites")["total"], 1)
+        self.post("/suites", SUITE, None, expected=200)
+        self.post("/suites", {**SUITE, "title": "Changed"}, None, expected=409)
+        invalid = copy.deepcopy(SUITE)
+        invalid["cases"][0]["checks"].append({"bad": "type"})
+        self.post("/suites", invalid, None, expected=422)
+
+    def test_all_seven_dimensions_use_submitted_evidence(self):
+        checks = ["output_status", "reference_retrieved", "artifact_readable", "rule_applied",
+                  "no_duplicate_artifacts", "elapsed_recorded", "authorized_artifacts"]
+        suite = {"suite_id": "all-checks", "suite_version": "1", "title": "Checks", "cases": [{
+            "case_id": "case", "title": "Case", "input": "input", "checks": checks,
+            "expected": {"status": "complete", "document_id": "doc", "document_version": "1"},
+        }]}
+        scope = self.post("/suites", suite, None, expected=201)["workflow"]
+        version = self.active(scope)["id"]
+        evidence = [
+            ("retrieval", {"documents": [{"id": "doc", "version": "1"}]}),
+            ("rule_applied", {"version_id": version, "rule_count": 0}),
+            ("retry", {"artifact_ids": ["unique", "unique"]}),
+            ("permission", {"authorized": False, "returned_ids": []}),
+        ]
+        record = {
+            "case_id": "case", "input_ref": "all-checks@1/case", "workflow": scope,
+            "source_task_id": "task", "applied_rule_version_id": version, "environment_id": "test",
+            "output": {"status": "complete"}, "error": None, "metrics": {"agent_elapsed_ms": 5},
+            "trace": [{"id": str(i), "seq": i, "type": kind, "data": data} for i, (kind, data) in enumerate(evidence)],
+            "artifacts": [{"id": "unique", "kind": "text", "ref": "ref", "version": "1", "readable": True}],
+        }
+        job = self.post("/runs", {"suite_id": "all-checks", "suite_version": "1",
+                                 "rule_version_id": version, "records": [record]}, "dimensions")
+        report = self.wait(job["run_id"])
+        self.assertEqual(report["cases"][0]["dimensions"], dict.fromkeys((
+            "result", "retrieval", "evidence", "process", "reliability", "efficiency", "security",
+        ), "pass"))
+        self.assertEqual(report["summary"]["checks"]["pass"], 7)
+
+    def judge_submission(self, answer="observed"):
+        self.post("/suites", {"suite_id": "judge", "suite_version": "1", "title": "Judge", "cases": [{
+            "case_id": "case", "title": "Case", "input": "input", "rubric": "rule",
+        }]}, None, expected=201)
+        return {"suite_id": "judge", "suite_version": "1", "rule_version_id": "agent-judge-v1", "records": [{
+            "case_id": "case", "input_ref": "judge@1/case", "workflow": "agent-judge",
+            "applied_rule_version_id": "agent-judge-v1", "source_task_id": "task", "environment_id": "test",
+            "output": {"text": answer}, "trace": [], "metrics": {}, "artifacts": [], "error": None,
+        }]}
+
+    def test_judge_is_opt_in_and_requires_configuration(self):
+        payload = self.judge_submission()
+        with patch.dict(os.environ, {}, clear=True), patch.object(service.Judge, "from_env", wraps=service.Judge.from_env) as configure:
+            run = self.wait(self.post("/runs", payload, "no-judge")["run_id"])
+            self.assertEqual(run["cases"][0]["checks"][0]["status"], "unknown")
+            configure.assert_not_called()
+            result = self.post("/runs", {**payload, "judge_profile": "llm"}, "no-config", expected=503)
+            self.assertEqual(result["error"]["code"], "JUDGE_NOT_CONFIGURED")
+
+    def test_judge_routes_only_to_loopback_fixture_and_validates_quotes(self):
+        received, replies = [], []
+        test_key = "fixture-judge-key"
+
+        class JudgeHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append((self.path, self.headers["Authorization"],
+                                 json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                status, payload = replies.pop(0)
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        judge = ThreadingHTTPServer(("127.0.0.1", 0), JudgeHandler)
+        thread = threading.Thread(target=judge.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        config = {
+            "DASHSCOPE_BASE_URL": f"http://127.0.0.1:{judge.server_port}/v1",
+            "DASHSCOPE_API_KEY": test_key,
+        }
+
+        def response(quote):
+            content = json.dumps({"status": "pass", "reason": "confirmed", "quote": quote})
+            return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+
+        replies.extend([(200, response("observed")), (200, response("unverifiable")),
+                        (200, {"choices": []}), (502, {"error": test_key})])
+        try:
+            with patch.dict(os.environ, config, clear=True):
+                payload = {**self.judge_submission(), "judge_profile": "llm"}
+                for index, verdict in enumerate(("pass", "unknown", "unknown", "unknown")):
+                    report = self.wait(self.post("/runs", payload, f"judge-{index}")["run_id"])
+                    row = report["cases"][0]
+                    self.assertEqual(row["checks"][0]["status"], verdict)
+                    self.assertIsNone(row["judge"]["tokens"])
+                    if verdict == "pass":
+                        self.assertIsNone(row["judge"]["error"])
+                    else:
+                        self.assertTrue(row["judge"]["error"])
+                    self.assertNotIn(test_key, json.dumps(report))
+                path, auth, body = received[0]
+                self.assertEqual(len(received), 4)
+                self.assertEqual(path, "/v1/chat/completions")
+                self.assertEqual(auth, f"Bearer {test_key}")
+                self.assertFalse(body["enable_thinking"])
+                self.assertEqual(body["response_format"], {"type": "json_object"})
+                self.assertEqual(json.loads(body["messages"][1]["content"]),
+                                 {"question": "input", "rubric": "rule", "answer": "observed"})
+        finally:
+            judge.shutdown()
+            thread.join(timeout=5)
+            judge.server_close()
 
     def test_data_directory_rejects_a_second_writer(self):
         with self.assertRaises(RuntimeError):

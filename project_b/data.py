@@ -3,13 +3,11 @@
 
 import math
 import re
-from pathlib import Path
 
-from .store import invalid, missing, read_json
+from .checks import CHECKS
+from .store import invalid
 
 
-WORKFLOWS = ("article", "video")
-SUITE_ROOT = Path(__file__).with_name("suites")
 TRACE_FIELDS = {
     "retrieval": ("documents",),
     "node": ("name", "status"),
@@ -36,29 +34,6 @@ def identifier(value):
     return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value) is not None
 
 
-def load_suites():
-    return {
-        (path.parent.name, path.stem): {
-            "suite_id": path.parent.name, "suite_version": path.stem, **read_json(path)
-        }
-        for folder in sorted(SUITE_ROOT.iterdir()) if folder.is_dir()
-        for path in sorted(folder.glob("*.json"))
-        if path.stem.isdecimal()
-    }
-
-
-def load_fixture(suite, fixture_id, rule_version_id):
-    if not identifier(fixture_id):
-        raise invalid("offline 模式需要有效的 fixture_id。")
-    path = SUITE_ROOT / suite["suite_id"] / f"{fixture_id}.json"
-    if not path.is_file() or fixture_id.isdecimal():
-        raise missing("离线样本")
-    fixture = read_json(path)
-    if (fixture["suite_version"], fixture["rule_version_id"]) != (suite["suite_version"], rule_version_id):
-        raise invalid("离线样本的套题版本或规则版本不匹配。")
-    return fixture["records"]
-
-
 def trace_data(event_type, data):
     if not isinstance(data, dict):
         raise invalid("事件 data 必须是对象。")
@@ -69,8 +44,7 @@ def trace_data(event_type, data):
             raise invalid("召回事件 documents 必须是对象列表。")
         result["documents"] = [
             {key: value for key, value in item.items()
-             if (key in ("id", "version", "excerpt") and isinstance(value, str))
-             or (key == "battery_hours" and number(value))}
+             if key in ("id", "version", "excerpt") and isinstance(value, str)}
             for item in documents
         ]
     elif event_type in {"retry", "permission"}:
@@ -137,25 +111,14 @@ def normalize_record(record):
         cleaned_artifacts.append({key: item[key] for key in ("id", "kind", "ref", "version", "readable") if key in item})
 
     if output is not None:
-        cleaned_output = {key: value for key, value in output.items()
-                          if (key in ("text", "status") and isinstance(value, str))
-                          or (key == "duration_s" and number(value))}
-        if isinstance(output.get("facts"), dict):
-            cleaned_output["facts"] = {
-                key: value for key, value in output["facts"].items() if key == "battery_hours" and number(value)
-            }
-        if isinstance(output.get("clips"), list):
-            cleaned_output["clips"] = [
-                {key: clip[key] for key in ("start_s", "end_s") if key in clip and number(clip[key])}
-                if isinstance(clip, dict) else {}
-                for clip in output["clips"]
-            ]
-        output = cleaned_output
+        if "text" in output and (not isinstance(output["text"], str) or len(output["text"]) > 16_000):
+            raise invalid("output.text 须为不超过 16000 字符的文本。")
+        output = {key: output[key] for key in ("text", "status") if isinstance(output.get(key), str)}
     return {**{key: record[key] for key in RECORD_FIELDS}, "output": output,
             "trace": cleaned_events, "metrics": cleaned_metrics, "artifacts": cleaned_artifacts, "error": error}
 
 
-def validate_records(suite, rule_version, records, require_rule_event=False):
+def validate_records(suite, rule_version, records):
     if not isinstance(records, list) or len(records) != len(suite["cases"]):
         raise invalid("每道题必须恰有一条执行记录。")
     expected = {case["case_id"]: case["input_ref"] for case in suite["cases"]}
@@ -170,14 +133,79 @@ def validate_records(suite, rule_version, records, require_rule_event=False):
         ):
             raise invalid("记录的工作流、规则版本或输入引用与本次套题不一致。")
         rule_events = [event["data"] for event in row["trace"] if event["type"] == "rule_applied"]
-        if require_rule_event and (
+        if rule_version["rules"] and (
             len(rule_events) != 1 or rule_events[0].get("version_id") != rule_version["id"]
             or rule_events[0].get("rule_count") != len(rule_version["rules"])
         ):
-            raise invalid("Mock 记录须包含与实际规则版本相符的 rule_applied 事件。")
+            raise invalid("含修正规则的版本须包含与实际规则版本相符的 rule_applied 事件。")
         normalized[case_id] = row
     if len({row["environment_id"] for row in normalized.values()}) != 1:
         raise invalid("同一运行只能包含一个环境快照。")
     if len({row["source_task_id"] for row in normalized.values()}) != len(normalized):
         raise invalid("每道题必须有独立的来源任务 ID。")
     return [normalized[case["case_id"]] for case in suite["cases"]]
+
+
+def normalize_suite(payload):
+    if not isinstance(payload, dict) or set(payload) != {"suite_id", "suite_version", "title", "cases"}:
+        raise invalid("套题 JSON 需要 suite_id、suite_version、title 和 cases。")
+    suite_id, version, title, cases = (payload[key] for key in ("suite_id", "suite_version", "title", "cases"))
+    if not identifier(suite_id) or len(suite_id) > 48:
+        raise invalid("套题 ID 须为 1–48 个小写字母、数字、短横线或下划线。")
+    if not isinstance(version, str) or re.fullmatch(r"[1-9][0-9]{0,8}", version) is None:
+        raise invalid("套题版本须为正整数字符串。")
+    if not text(title) or not isinstance(cases, list) or not 1 <= len(cases) <= 25:
+        raise invalid("套题需要有效标题和 1–25 道用例。")
+
+    normalized = []
+    seen = set()
+    for case in cases:
+        row = normalize_case(case, suite_id, version)
+        if row["case_id"] in seen:
+            raise invalid("用例 ID 须唯一。")
+        seen.add(row["case_id"])
+        normalized.append(row)
+    return {"suite_id": suite_id, "suite_version": version, "title": title.strip(),
+            "workflow": "agent-" + suite_id, "cases": normalized}
+
+
+def normalize_case(case, suite_id, version):
+    required = {"case_id", "title", "input"}
+    optional = {"rubric", "checks", "expected", "guard_for"}
+    if not isinstance(case, dict) or required - case.keys() or case.keys() - required - optional:
+        raise invalid("每道用例需要 case_id、title、input。")
+    case_id, title, question = (case[key] for key in ("case_id", "title", "input"))
+    if not identifier(case_id) or not text(title):
+        raise invalid("须提供有效的用例 ID 和标题。")
+    if not isinstance(question, str) or not 1 <= len(question.strip()) <= 12000:
+        raise invalid("用例 input 须为 1–12000 字符的文本。")
+
+    expected = case.get("expected", {})
+    if not isinstance(expected, dict) or expected.keys() - {"status", "document_id", "document_version"}:
+        raise invalid("expected 只接受 status、document_id、document_version。")
+    if not all(text(value) for value in expected.values()):
+        raise invalid("expected 字段须为有效文本。")
+    expected = dict(expected)
+    if "rubric" in case:
+        rubric = case["rubric"]
+        if not isinstance(rubric, str) or not 1 <= len(rubric.strip()) <= 4000:
+            raise invalid("用例 rubric 须为 1–4000 字符的文本。")
+        expected["rubric"] = rubric.strip()
+
+    checks = case.get("checks", ["online_judgment", "elapsed_recorded"])
+    if (not isinstance(checks, list) or not checks
+            or not all(isinstance(key, str) and key in CHECKS for key in checks)
+            or len(checks) != len(set(checks))):
+        raise invalid("checks 须为非空且不重复的受支持检查项列表。")
+    required_values = {
+        "online_judgment": {"rubric"}, "output_status": {"status"},
+        "reference_retrieved": {"document_id", "document_version"},
+    }
+    if any(required_values.get(key, set()) - expected.keys() for key in checks):
+        raise invalid("检查项缺少对应的预期值或评分标准。")
+    guards = case.get("guard_for", ["online_judgment"] if "online_judgment" in checks else [])
+    if not isinstance(guards, list) or not all(isinstance(key, str) and key in checks for key in guards):
+        raise invalid("guard_for 只能引用用例自己的检查项。")
+    return {"case_id": case_id, "title": title.strip(), "input": question.strip(),
+            "input_ref": f"{suite_id}@{version}/{case_id}", "expected": expected,
+            "checks": checks, "guard_for": guards}

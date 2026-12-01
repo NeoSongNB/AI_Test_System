@@ -2,7 +2,7 @@
 
 import unittest
 
-from run import add_repeat_metrics
+from project_b.repeats import add_repeat_metrics
 
 
 def row(source="live", result="pass"):
