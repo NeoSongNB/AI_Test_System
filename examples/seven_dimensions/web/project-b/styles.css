@@ -276,6 +276,72 @@ th:last-child, td:last-child { padding-right: 18px; }
 .trajectory-event-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .trajectory-field { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
 .trajectory-field .json-display { margin-top: 3px; border-radius: 5px; background: #f5f8fc; }
+
+/* The matrix remains a compact overview; the selected attempt owns the explanation. */
+.row-scene { display: block; color: var(--muted); font-size: 11px; line-height: 1.5; margin-top: 4px; overflow-wrap: anywhere; }
+.case-context, .execution-readable { margin: 0 18px 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; min-width: 0; overflow-wrap: anywhere; }
+.context-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.case-context h4 { margin: 9px 0 4px; font-size: 17px; }
+.case-context > p { margin: 6px 0; }
+.context-input { margin: 10px 0; padding: 10px; border-left: 3px solid var(--blue); background: #f5f8fc; }
+.context-input p { margin: 5px 0 0; }
+.context-turns { padding-left: 22px; font-size: 12px; }
+.context-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(120px,100%),1fr)); gap: 7px; }
+.context-fields div { background: #f5f8fc; border-radius: 4px; padding: 6px; min-width: 0; }
+.context-fields dt { color: var(--muted); font-size: 11px; }
+.context-fields dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.explanation-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 18px 12px; }
+.explanation-toolbar .filter { gap: 4px; min-width: 0; }
+.explanation-toolbar input { min-width: 0; max-width: 180px; height: 40px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--paper); }
+.dimension-status { border: 0; cursor: pointer; background: transparent; padding: 3px; }
+.dimension-status:hover .badge { outline: 1px solid currentColor; }
+[data-check-group] { max-width: min(790px, calc(100vw - 95px)); }
+.check-list.check-cards { display: grid; gap: 10px; }
+.check-list.check-cards > li, .import-preview .explain-check { border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 12px; margin: 0; min-width: 0; }
+.explain-check[data-check-status="fail"] { border-left: 3px solid #b33c35 !important; }
+.explain-check[data-check-status="unknown"] { border-left: 3px solid #b77922 !important; }
+.check-identity { display: block; font-size: 11px; color: var(--muted); margin: 3px 0 8px; }
+.check-purpose, .check-field, .check-reason { display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: baseline; font-size: 13px; margin: 7px 0; overflow-wrap: anywhere; }
+.check-purpose b, .check-field b, .check-reason b, .check-values b, .check-evidence > b { color: var(--muted); font-size: 11px; font-weight: 650; }
+.check-field code { background: #eef2f7; color: #24496b; border-radius: 4px; padding: 2px 5px; overflow-wrap: anywhere; }
+.check-values { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin: 9px 0; }
+.check-values > div { min-width: 0; padding: 9px; background: #f4f7fb; border: 1px solid #e0e6ef; border-radius: 6px; }
+.check-values > div > div { margin-top: 5px; }
+.check-values code, .check-values pre, .comparison-sides pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.check-values pre, .comparison-sides pre { max-height: 250px; overflow: auto; font-size: 12px; }
+.check-reason { padding: 8px 0; border-top: 1px solid var(--line); }
+.check-list-view { min-width: 0; border: 1px solid var(--line); background: var(--paper); }
+.check-list-view > .explain-check { min-width: 0; padding: 10px; border-bottom: 1px solid var(--line); margin: 0; border-top: 0; }
+.check-list-view .check-values { margin: 5px 0; }
+.check-list-view .check-purpose { margin: 3px 0; }
+@media (min-width: 1100px) {
+  .check-list-view > .explain-check { display: grid; grid-template-columns: minmax(130px,1fr) minmax(180px,1.4fr); gap: 5px 12px; align-items:start; }
+  .check-list-view .check-values { grid-column: 2; grid-row: 1 / span 4; }
+  .check-list-view .check-purpose, .check-list-view .check-field, .check-list-view .check-identity { grid-column: 1; }
+  .check-list-view .check-reason, .check-list-view .check-evidence { grid-column: 1 / -1; }
+}
+.execution-readable { margin-top: 14px; }
+.execution-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 10px; margin: 12px 0; }
+.execution-facts div { min-width: 0; padding: 8px; background: #f5f8fc; border-radius: 5px; }
+.execution-facts dt { font-size: 11px; color: var(--muted); }
+.execution-facts dd { margin: 4px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.evidence-jump { margin: 0 10px 6px; }
+.comparison-sides { display: grid; gap: 6px; }
+.comparison-sides section { min-width: 0; background: #fff; border: 1px solid var(--line); padding: 8px; border-radius: 5px; overflow-wrap: anywhere; }
+.comparison-sides h4 { margin: 0 0 5px; color: var(--muted); }
+.comparison-sides p { margin: 4px 0; font-size: 12px; }
+.comparison-fact { padding: 8px; font-size: 12px; overflow-wrap: anywhere; border-top: 1px solid var(--line); }
+.import-preview .check-list { margin: 6px; }
+.import-preview { max-height: 380px; overflow: auto; }
+.metadata-editor { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 9px; margin: 8px 0; }
+.metadata-editor h4, .metadata-editor p { margin: 3px 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  [data-check-group] { max-width: calc(100vw - 76px); }
+  .case-context, .execution-readable { margin-inline: 10px; padding: 10px; }
+  .explanation-toolbar { margin-inline: 10px; }
+  .check-values { grid-template-columns: minmax(0,1fr); }
+  .explanation-toolbar input { max-width: 145px; }
+}
 .filter { display: flex; align-items: center; gap: 7px; font-size: 12px; }
 .history-table td, .versions-table td { white-space: nowrap; }
 .panel-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; padding: 12px 17px; }

@@ -213,9 +213,13 @@ async function verifyTrajectoryStates(url) {
   }
 
   const suite = { suite_id: "trajectory-demo", version: "1", name: "轨迹视图验证", cases: [
-    { case_id: "steps", title: "核对工具调用", input: "查看可用库存", checks: [
+    { case_id: "steps", title: "核对工具调用", description: "核对指定商品库存与接口输出。", input: "查看可用库存", checks: [
       { check_id: "output", dimension: "result", type: "equals", source: "output", expected: "已确认", required: true },
-    ] },
+      { check_id: "tool", dimension: "process", type: "equals", source: "trace[1].data.tool", expected: "inventory", required: true },
+    ], explainability: {version:"1",scenario_goal:"验证库存工具与回复。",checks:{
+      output:{name:"答复状态正确",purpose:"判断用户是否取得确认回复 <b>文本</b>"},
+      tool:{name:"库存工具正确",purpose:"核对实际调用的工具"}
+    }} },
   ] };
   const trace = [
     { id: "plan", seq: 0, type: "message", stage: "规划", data: { role: "assistant", content: "先获取库存" } },
@@ -228,7 +232,7 @@ async function verifyTrajectoryStates(url) {
     suite_id: suite.suite_id, suite_version: "1", mode: "fixture", judge_profile: "off", repeat_count: 3,
     fixtures: [
       { case_id: "steps", repeat_index: 0, output: "已确认", trace },
-      { case_id: "steps", repeat_index: 1, output: "已确认", trace: [] },
+      { case_id: "steps", repeat_index: 1, output: "未确认", trace: [] },
       { case_id: "steps", repeat_index: 2, output: "已确认" },
     ],
   });
@@ -238,6 +242,29 @@ async function verifyTrajectoryStates(url) {
   await change("#suite-select", "trajectory-demo@1");
   await click('[data-action="run-detail"][data-id="' + runId + '"]');
   await waitFor(() => visible(".trajectory-group"), "trajectory groups");
+  assert.match(await readText(".case-context"), /核对指定商品库存与接口输出/);
+  await click('[aria-controls="dimension-detail-result"]');
+  const outputCheck = '.explain-check[data-check-id="output"]';
+  assert.match(await readText(outputCheck), /答复状态正确.*评测目的.*判断用户是否取得确认回复.*预期值.*已确认.*实际值.*已确认/s);
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(outputCheck)}).querySelector('.check-purpose span b') === null`), true);
+  const canonicalCheck = await readText(outputCheck);
+  await click('[data-check-mode="list"]');
+  assert.equal(await readText(outputCheck), canonicalCheck);
+  await change("#trajectory-attempt", "1");
+  assert.match(await readText(outputCheck), /失败.*预期值.*已确认.*实际值.*未确认/s);
+  await change("#check-filter", "fail");
+  assert.equal(await visible(outputCheck), true);
+  await change("#trajectory-attempt", "0");
+  assert.equal(await visible(outputCheck), false);
+  await change("#check-filter", "all");
+  await click('[data-check-mode="cards"]');
+  await click('[aria-controls="dimension-detail-process"]');
+  await click('#dimension-detail-process .evidence-ref summary');
+  await click('#dimension-detail-process [data-explanation-action="jump-trace"]');
+  assert.equal(await evaluate('document.querySelector(\'.trajectory-event[data-trace-id="call"]\').open'), true);
+  await click('[data-explanation-action="back-check"]');
+  assert.equal(await visible('#dimension-detail-process [data-check-id="tool"]'), true);
+  // Jump rebuilt the event tree; restore the fully collapsed baseline for trajectory assertions.
   assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.trajectory-group-toggle'), button => button.textContent.trim().replace(/\\s+/g, ' '))"),
     ["› 规划 1 条", "› 查询 2 条", "› 规划 1 条"]);
   assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.trajectory-sequence'), part => part.textContent)"),
@@ -267,6 +294,15 @@ async function verifyTrajectoryStates(url) {
   assert.equal(await visible("#trajectory-json"), false);
   await change("#trajectory-attempt", "0");
   assert.deepEqual(JSON.parse(await readText("#trajectory-json")), trace);
+  for (const width of [1440, 1280, 390]) {
+    await call("Emulation.setDeviceMetricsOverride", {width,height:900,deviceScaleFactor:1,mobile:false});
+    await click('[data-trace-view="cards"]');
+    const bounds = await evaluate(`({viewport:document.documentElement.clientWidth, body:document.documentElement.scrollWidth})`);
+    assert.ok(bounds.body <= bounds.viewport, JSON.stringify(bounds));
+    await evaluate(`document.querySelector('.case-context').scrollIntoView({block:'start'})`);
+    const screenshot = await call("Page.captureScreenshot", {format:"png"});
+    await writeFile(join(output, `explainability-${width}.png`), Buffer.from(screenshot.data,"base64"));
+  }
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
   await click('[data-trace-view="cards"]');
   const mobileWidth = await evaluate(`(() => {
@@ -276,6 +312,41 @@ async function verifyTrajectoryStates(url) {
   })()`);
   assert.ok(mobileWidth.right <= mobileWidth.viewport && mobileWidth.content <= mobileWidth.panel,
     JSON.stringify(mobileWidth));
+  await call("Emulation.clearDeviceMetricsOverride");
+  await click("#rescore-open");
+  const changedChecks = suite.cases[0].checks.map(check=>check.check_id === "output" ? {...check,expected:"未确认"} : check);
+  await change("#run-scoring", JSON.stringify({steps:{checks:changedChecks}}));
+  await click("#run-submit");
+  await waitFor(async()=> (await evaluate("document.querySelector('#report-link').href")).includes("/report") && !(await evaluate("document.querySelector('#report-link').href")).includes(runId), "rescored report");
+  const rescoreUrl = await evaluate("document.querySelector('#report-json').href");
+  const rescored = await fetch(rescoreUrl).then(res=>res.json());
+  assert.equal(rescored.source_run_id,runId);
+  await waitFor(()=>visible("#compare-submit"),"comparison controls");
+  await change("#compare-baseline",runId);
+  await change("#compare-candidate",rescored.run_id);
+  await click("#compare-submit");
+  await waitFor(()=>visible(".comparison-explanation"),"comparison with explanation");
+  await click(".comparison-explanation summary");
+  const compareText = await readText(".comparison-explanation");
+  assert.match(compareText,/基线.*答复状态正确.*预期.*已确认.*候选.*预期.*未确认/s);
+  const firstCheck = await fetch(url+"/api/v1/runs/"+runId+"/cases/steps/explanation?repeat_index=0").then(res=>res.json());
+  assert.equal(firstCheck.attempts[0].checks[0].target.value,"已确认");
+
+  const bulkTrace = Array.from({length:500},(_,i)=>({id:`step-${i}`,seq:i,type:"message",data:{role:"assistant",content:`Step ${i}`}}));
+  const large = await post("/runs",{suite_id:suite.suite_id,suite_version:"1",mode:"fixture",judge_profile:"off",repeat_count:10,
+    fixtures:[{case_id:"steps",output:"已确认",trace:bulkTrace}]});
+  await waitFor(async()=> (await fetch(url+"/api/v1/runs/"+large.run_id).then(res=>res.json())).status === "completed", "ten repeat / 500 event fixture");
+  await show(url+"/?large-explanation#history");
+  await change("#suite-select","trajectory-demo@1");
+  await click(`[data-action="run-detail"][data-id="${large.run_id}"]`);
+  await waitFor(()=>visible(".trajectory-event"),"large trace");
+  assert.equal(await evaluate("document.querySelectorAll('.trajectory-event').length"),500);
+  assert.equal(await evaluate("document.querySelectorAll('.trajectory-event-body pre').length"),0);
+  await change("#trajectory-attempt","9");
+  assert.equal(await valueOf("#trajectory-attempt"),"9");
+  await call("Emulation.setDeviceMetricsOverride",{width:390,height:900,deviceScaleFactor:1,mobile:false});
+  const largeBounds = await evaluate("({viewport:document.documentElement.clientWidth,body:document.documentElement.scrollWidth})");
+  assert.ok(largeBounds.body <= largeBounds.viewport,JSON.stringify(largeBounds));
   await call("Emulation.clearDeviceMetricsOverride");
 }
 
@@ -301,13 +372,33 @@ try {
   await waitFor(() => evaluate("!document.querySelector('#agent-dialog').open"), "version 2 saved");
   assert.match(await readText("#agent-rows"), /v2/);
 
+  await click('[data-view="catalog"]');
+  await click('[data-action="create-case"]');
+  await change("#catalog-json",JSON.stringify({case_id:"metadata-editor",title:"说明编辑",input:"确认库存",checks:[{check_id:"has-answer",dimension:"result",type:"exists",source:"output",required:true}]}));
+  await click("#catalog-preview-button");
+  await waitFor(()=>visible("#catalog-scenario-goal"),"metadata editor");
+  await change("#catalog-scenario-goal","检查库存答复");
+  await change('[data-meta-field="name"]',"有库存答复");
+  await change('[data-meta-field="purpose"]',"核对是否返回结果");
+  await click("#catalog-apply-metadata");
+  const edited = JSON.parse(await valueOf("#catalog-json"));
+  assert.equal(edited.explainability.checks["has-answer"].purpose,"核对是否返回结果");
+  await click("#catalog-save");
+  await waitFor(()=>evaluate("!document.querySelector('#catalog-dialog').open"),"saved metadata");
+  const stored = await fetch(workbench.url+"/api/v1/cases/metadata-editor").then(res=>res.json());
+  assert.deepEqual(stored.definition.explainability,edited.explainability);
   await click('[data-view="workbench"]');
-  await click("#import-open");
+  await click("#run-active");
+  await click("#run-import-suite");
   const tree = await call("DOM.getDocument");
   const input = await call("DOM.querySelector", { nodeId: tree.root.nodeId, selector: "#import-file" });
   await call("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [resolve("examples/mock_agents/shopping-suite.json")] });
+  await waitFor(async () => (await readText("#import-preview")).includes("说明完整性提示"), "validated case preview");
   await click("#import-submit");
   await waitFor(() => evaluate("!document.querySelector('#import-dialog').open"), "shopping suite");
+  await waitFor(() => evaluate("document.querySelector('#run-dialog').open"), "return to start form");
+  assert.match(await readText("#run-suite-preview"), /6 道启用 Case/);
+  await click('[data-close="run-dialog"]');
   const syncRun = await startFromWorkbench(sync.agent_id, "1", 1, false);
   const asyncRun = await startFromWorkbench(asyncConfig.agent_id, "1", 2, true);
   const artifact = (id, name) => join(dataRoot, "runs", id, name);

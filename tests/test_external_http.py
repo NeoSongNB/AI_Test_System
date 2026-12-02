@@ -152,7 +152,8 @@ class ExternalHTTPTest(unittest.TestCase):
         check = {"check_id": "text", "dimension": "result", "type": "exists", "source": "output.received",
                  "required": True}
         cases = [{"case_id": "first", "title": "A", "turns": turns, "input": {"global": ["context"]},
-                  "expected": {"private": "ground-truth"}, "checks": [check], "rubric": "private"},
+                  "expected": {"private": "ground-truth"}, "checks": [check], "rubric": "private",
+                  "explainability": {"version": "1", "checks": {"text": {"name": "private-test-name", "purpose": "private-test-purpose"}}}},
                  {"case_id": "second", "title": "B", "input": {"message": "three"}}]
         self.suite(cases)
         config = self.config()
@@ -173,6 +174,8 @@ class ExternalHTTPTest(unittest.TestCase):
         self.assertNotIn("ground-truth", json.dumps(payloads))
         self.assertNotIn("judge_results", json.dumps(payloads))
         self.assertNotIn("rubric", json.dumps(payloads))
+        self.assertNotIn("explainability", json.dumps(payloads))
+        self.assertNotIn("private-test-purpose", json.dumps(payloads))
         self.assertEqual(rows[0]["turns"][0]["input"], turns[0])
         self.assertEqual(rows[0]["input"], cases[0]["input"])
         self.assertEqual(self.request(f"/runs/{run}/cases/first?repeat_index=1")["repeat_index"], 1)

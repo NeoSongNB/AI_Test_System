@@ -11,6 +11,8 @@
 | 方法 | 路径 | 参数与结果 |
 | --- | --- | --- |
 | POST | /suites | suite_id、name 或 title、可选 version 或 suite_version、description、domain。使用 case_ids 引用用例库，或使用 cases 内嵌定义。新建返回 201 |
+| POST | /suites/validate | 使用与 POST /suites 相同的定义，只读校验并返回规范化 Case 解释预览和 warnings，不保存、执行或调用模型 |
+| GET | /suites/{id}/versions/{version}/preview | 评测员读取精确版本的 Case 解释预览、已声明维度及完整性提示 |
 | GET | /suites | 分页列出各 Suite 版本，支持 workflow 过滤 |
 | GET | /suites/{id} | 返回最新版本或 query version 指定的版本，以及所有版本和运行引用数 |
 | PUT | /suites/{id} | 更新请求体 version 指定的未引用版本，默认最新。接受名称、描述、领域和 Case 定义的局部更新 |
@@ -44,6 +46,7 @@ Agent ID 在注册后固定。鉴权值由本机环境读取。 [Agent 配置字
 | GET | /runs | 分页，支持 suite_id、suite_version、workflow、mode、status |
 | GET | /runs/{id} | 状态、当前 Case 与 repeat 索引、进度、评分器及 Suite 版本。HTTP 运行额外返回 agent 快照、total_suite_cases 与 current_external_task_id |
 | GET | /runs/{id}/cases/{case_id} | 单次结果。多次执行时返回已完成的 attempts。可用 query repeat_index 查看指定执行 |
+| GET | /runs/{id}/cases/{case_id}/explanation | 可选 repeat_index。返回 version、context_origin、有效 Case 上下文及各次检查解释（名称、目的、目标、实际观测状态与证据定位）；不重新评测。旧记录缺快照时按已存检查降级 |
 | GET | /runs/{id}/records | 原始 source_records 和规范化后的 records。HTTP 运行两者均为已收集的规范化记录，另返回 external_tasks |
 | GET | /runs/{id}/report | 完成后返回 JSON 报告，设置 format=html 返回自包含 HTML |
 | POST | /runs/{id}/rescore | 为已完成运行创建新的评分运行。可选 judge_profile、judge_model、scoring |
@@ -71,7 +74,7 @@ judge_profile 为 off（默认）或 llm。只在存在适用语义检查且观�
 
 运行和重评分返回 HTTP 202 及 run_id、status_url。状态为 queued、running、completed 或 failed。为兼容已有客户端，total_cases 与 finished_cases 统计执行次数。报告中的 summary.total_cases 统计不同 Case，summary.total_attempts 统计执行次数。
 
-scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rubric 或 guard_for。重评分新建独立运行，原始执行记录和原评测结果均可按原 Run ID 查询。标准执行比较与共享记录的评分比较分别使用 scope=execution 和 scope=scoring。
+scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rubric 或 guard_for，也可填写可选 explainability 描述。未显式填写描述时仅继承有效评分规则未变化的检查描述。重评分新建独立运行，原始执行记录和原评测结果均可按原 Run ID 查询。标准执行比较与共享记录的评分比较分别使用 scope=execution 和 scope=scoring。新解释接口及新报告可选字段不替换原接口契约。元数据验证错误沿用 422 INVALID_REQUEST，可通过 error.details.violations 获取 Case 及字段路径。
 
 ## 兼容规则接口
 

@@ -231,7 +231,7 @@
       </label>
       <p class="subtle" id="import-suite-help">套题字段为 <code>suite_id</code>、<code>suite_version</code>、<code>title</code>、<code>cases</code>。每道用例填写 <code>case_id</code>、<code>title</code>、<code>input</code>。默认使用 LLM 评分标准 <code>rubric</code>，也可指定 <code>checks</code>。</p>
       <p class="subtle" id="import-records-help" hidden>填写套题及规则版本 ID，为每道用例提交一条执行记录。默认使用确定性检查。</p>
-      <p id="import-preview" class="import-preview" hidden></p>
+      <div id="import-preview" class="import-preview" hidden></div>
       <p class="dialog-error" id="import-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close="import-dialog">取消</button><button type="submit" class="button primary" id="import-submit" disabled>保存套题</button></div>
     </form>
@@ -242,6 +242,8 @@
       <div class="dialog-heading"><h2 id="catalog-title"></h2><button type="button" class="close-dialog" data-close="catalog-dialog" aria-label="关闭">×</button></div>
       <p class="subtle" id="catalog-help"></p>
       <label class="stack" id="catalog-editor">定义 JSON<textarea id="catalog-json" rows="12" spellcheck="false"></textarea></label>
+      <button type="button" id="catalog-preview-button" class="button secondary" hidden>预览 / 编辑检查说明</button>
+      <div id="catalog-preview" class="import-preview" hidden></div>
       <p class="dialog-error" id="catalog-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close="catalog-dialog">取消</button><button type="submit" id="catalog-save" class="button primary">保存</button></div>
     </form>
@@ -267,6 +269,8 @@
       <div class="dialog-heading"><h2 id="run-title">开始评测</h2><button type="button" class="close-dialog" data-close="run-dialog" aria-label="关闭">×</button></div>
       <p id="run-suite" class="source-box"></p>
       <div id="run-inputs" class="stack">
+        <button type="button" class="button secondary" id="run-import-suite">导入套题 JSON</button>
+        <p class="subtle">套题是 Case 定义；执行数据 JSON 则是 Agent 已产生的记录。</p>
         <label class="stack">执行模式<select id="run-mode"><option value="records">导入执行记录</option><option value="fixture">Fixture 模拟执行</option><option value="external_http">外部 Agent HTTP</option></select></label>
         <div class="stack" id="run-external" hidden>
           <label class="stack">Agent<select id="run-agent"></select></label>
@@ -275,6 +279,7 @@
           <label class="stack">测试集版本<select id="run-suite-version"></select></label>
         </div>
         <label class="stack">每道用例执行次数<input id="run-repeat" type="number" min="1" max="10" value="1" required></label>
+        <div id="run-suite-preview" class="source-box" aria-live="polite"></div>
         <div id="run-file-fields">
           <label class="file-field">执行数据 JSON<input id="run-file" type="file" accept=".json,application/json"></label>
           <p class="subtle">支持记录数组，或包含 records / fixtures 的 JSON 对象。</p>

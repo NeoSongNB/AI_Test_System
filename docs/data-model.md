@@ -6,6 +6,16 @@
 
 Case 含 case_id、case_version、title、description、input、turns、expected、checks、tags、enabled。input 支持 JSON。多轮 turns 是按顺序保存的用户输入对象数组，最多 20 轮，比如 { "message": "请继续" }。Case 列表可分发 input 和 turns。expected、checks 及 rubric 只供评测端使用。
 
+### 可选解释元数据
+
+Case 可携带独立的 explainability 对象，version 固定为字符串 "1"，scenario_goal 为可选任务目标（1–1000 字符）。checks 是以已有 check_id 为键的可选对象，每项可填写 name（1–120 字符）、purpose（1–1000 字符）及 applicability_reason（1–500 字符，仅当声明式检查显式 applicable=false）。严格验证字段、类型、长度和引用 ID，整体不超过 64 KiB。不提供时仍是原有合法 Case；描述不完整仅产生预览提示，不影响评分。例：
+
+```json
+{"version":"1","scenario_goal":"确认用户指定商品","checks":{"selected_product":{"name":"商品选择正确","purpose":"核对用户指定的商品是否被选择"}}}
+```
+
+该字段属于冻结 Case/Suite 定义而非 checks；评分指纹仍按原 expected、checks 计算。Agent 输入与 Judge 请求不包含该字段。重评分可显式提供新 explainability；未提供时对规则及解析后的预期不变的检查继承描述，删除或修改标准后不沿用失效描述。
+
 ## 声明式断言
 
 每项填写 check_id、dimension、type、source、required。填写 expected 或 expected_ref 之一，exists 可默认 true，judge 可只填 criterion。可选 applicable=false 显式标记不适用。
@@ -61,3 +71,5 @@ API 分别保存原始输入、规范化记录和评测结果。input 最大 64 
 Judge usage 单独保存 model、tokens、input_tokens、output_tokens、elapsed_ms、cost 和 currency。按显式配置的输入、输出单价估算成本。缺少用量或单价时 cost 为 null。裁判错误保留原因，确定性检查由自己的证据判定。
 
 HTML 和 JSON 报告固化每次执行的数据来源、Suite 和 Case 版本、评分配置、结果与证据。重评分沿用记录来源并携带新评估版本。原报告仍可独立打开。
+
+新报告附 explanation_version="1" 和 case_contexts（以 case_id 索引冻结的场景、输入、目标与检查描述/已解析预期）。保存的 cases/checks、summary、status、reason 和 evidence_refs 不变。解释读取按 Run/Case/Repeat 查找相同执行记录，实际值区分 observed（包括 JSON null、false、0、空串、空集合）、unobserved、missing、unavailable、not_applicable。存在性可额外输出 exists 布尔值，长度规则可输出实际长度；大值给出截断预览并保留原记录。旧报告不回写，缺快照时仅展示可由已存结果核实的预期、原因及证据。

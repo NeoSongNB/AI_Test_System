@@ -4,7 +4,7 @@ import re
 
 from .assertions import json_value, normalize_assertion
 from .checks import CHECKS, DIMENSIONS, check_definition
-from .store import invalid
+from .store import ApiError, invalid
 
 
 def text(value):
@@ -29,6 +29,46 @@ def description(value, label):
     if not isinstance(value, str) or len(value) > 4000:
         raise invalid(f"{label} 须为不超过 4000 字符的文本。")
     return value.strip()
+
+
+def normalize_explainability(value, checks, case_id):
+    """Optional evaluator-only metadata, separate from scoring rules."""
+    def reject(path, message):
+        raise ApiError(422, "INVALID_REQUEST", message,
+                       {"violations": [{"case_id": case_id, "path": path, "message": message}]})
+
+    def clean_text(value, path, limit):
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+            reject(path, f"须为 1–{limit} 字符的非空文本。")
+        return value.strip()
+
+    if not isinstance(value, dict) or value.keys() - {"version", "scenario_goal", "checks"}:
+        reject("explainability", "解释元数据须为受支持的对象。")
+    if value.get("version") != "1":
+        reject("explainability.version", "解释元数据版本须为字符串 1。")
+    result = {"version": "1"}
+    if "scenario_goal" in value:
+        result["scenario_goal"] = clean_text(value["scenario_goal"], "explainability.scenario_goal", 1000)
+    if "checks" in value:
+        rows = value["checks"]
+        definitions = {check_definition(check)["check_id"]: check_definition(check) for check in checks}
+        if not isinstance(rows, dict) or len(rows) > 50:
+            reject("explainability.checks", "检查描述须为最多 50 项的对象。")
+        result["checks"] = {}
+        for identity, row in rows.items():
+            path = "explainability.checks." + str(identity)
+            if identity not in definitions:
+                reject(path, "检查描述引用了不存在的检查 ID。")
+            if not isinstance(row, dict) or row.keys() - {"name", "purpose", "applicability_reason"}:
+                reject(path, "检查描述包含不支持的字段。")
+            if "applicability_reason" in row and definitions[identity].get("applicable") is not False:
+                reject(path + ".applicability_reason", "仅显式不适用的检查可填写排除原因。")
+            result["checks"][identity] = {
+                key: clean_text(item, path + "." + key, {"name": 120, "purpose": 1000,
+                                                         "applicability_reason": 500}[key])
+                for key, item in row.items()}
+    json_value(result, 64 * 1024, "explainability")
+    return result
 
 
 def normalize_suite(payload):
@@ -57,7 +97,7 @@ def normalize_suite(payload):
 def normalize_case(case):
     required = {"case_id", "title"}
     optional = {"description", "input", "turns", "expected", "checks", "tags", "enabled",
-                "rubric", "guard_for", "case_version"}
+                "rubric", "guard_for", "case_version", "explainability"}
     if not isinstance(case, dict) or required - case.keys() or case.keys() - required - optional:
         raise invalid("用例缺少 case_id 或 title，或包含不支持的字段。")
     identity, title = case["case_id"], case["title"]
@@ -115,10 +155,13 @@ def normalize_case(case):
     tags, enabled = case.get("tags", []), case.get("enabled", True)
     if not isinstance(tags, list) or len(tags) > 32 or not all(text(tag) for tag in tags) or type(enabled) is not bool:
         raise invalid("tags 须为文本列表，enabled 须为布尔值。")
-    return {"case_id": identity, "case_version": version, "title": title.strip(),
+    result = {"case_id": identity, "case_version": version, "title": title.strip(),
             "description": description(case.get("description", ""), "description"),
             "input": question, "turns": turns, "expected": expected, "checks": clean_checks,
             "tags": tags, "enabled": enabled, "guard_for": guards}
+    if "explainability" in case:
+        result["explainability"] = normalize_explainability(case["explainability"], clean_checks, identity)
+    return result
 
 
 def suite_metadata(suite):

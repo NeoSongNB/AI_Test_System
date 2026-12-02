@@ -16,7 +16,9 @@ LOGGER = logging.getLogger(__name__)
 MAX_BODY_BYTES = 1024 * 1024
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SUITE_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/cases(?:/([^/]+)/spec)?")
+SUITE_PREVIEW_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/preview")
 RUN_PATH = re.compile(r"/runs/([^/]+)(?:/(report|records|rescore|cases/([^/]+)))?")
+EXPLANATION_PATH = re.compile(r"/runs/([^/]+)/cases/([^/]+)/explanation")
 CATALOG_SUITE_PATH = re.compile(r"/suites/([^/]+)(?:/(cases|versions))?")
 CATALOG_CASE_PATH = re.compile(r"/cases/([^/]+)")
 AGENT_PATH = re.compile(r"/agents/([^/]+)(?:/(versions)(?:/([^/]+))?)?")
@@ -92,6 +94,9 @@ def read_route(backend, path, query):
     if path == "/suites":
         args = parameters(query, ("workflow", "offset", "limit"))
         return backend.list_suites(choice(args, "workflow", backend.workflows), *page(args))
+    if match := SUITE_PREVIEW_PATH.fullmatch(path):
+        parameters(query)
+        return backend.suite_preview(match[1], match[2])
     if match := SUITE_PATH.fullmatch(path):
         suite_id, version, case_id = match.groups()
         if case_id is not None:
@@ -123,6 +128,13 @@ def read_route(backend, path, query):
         choice(args, "status", RUN_STATES)
         pagination = page(args)
         return backend.list_runs(args, *pagination)
+    if match := EXPLANATION_PATH.fullmatch(path):
+        args = parameters(query, ("repeat_index",))
+        try:
+            index = int(args["repeat_index"]) if "repeat_index" in args else None
+        except ValueError as exc:
+            raise invalid("repeat_index 须为整数。") from exc
+        return backend.case_explanation(match[1], match[2], index)
     if match := RUN_PATH.fullmatch(path):
         run_id, resource, case_id = match.groups()
         if resource == "report":
@@ -172,6 +184,8 @@ def write_route(backend, path, handler, query):
         return backend.save_agent(read_body(handler), request_key(handler), match[1])
     if path == "/suites":
         return backend.register_suite(read_body(handler))
+    if path == "/suites/validate":
+        return backend.validate_suite(read_body(handler))
     if (match := CATALOG_SUITE_PATH.fullmatch(path)) and match[2] == "versions":
         return backend.change_suite(match[1], read_body(handler), new_version=True)
     if path == "/cases":

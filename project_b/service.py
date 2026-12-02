@@ -12,6 +12,7 @@ from .agent_registry import AgentRegistry, agent_snapshot, credential
 from .catalog import Catalog, suite_definition
 from .checks import DIMENSIONS, EVALUATOR_VERSION, check_definitions, evaluate, evidence
 from .data import identifier, normalize_suite, suite_metadata, text
+from .explainability import context_for, historical_context, inherit_metadata, preview_suite, project_attempt
 from .records import prepare_records
 from .judge import Judge
 from .regression import compare, compare_runs
@@ -152,7 +153,14 @@ class Backend:
         case = next((row for row in suite["cases"] if row["case_id"] == case_id), None)
         if case is None:
             raise missing("用例")
-        return {**case, "checks": check_definitions(case)}
+        return {**case, "checks": check_definitions(case), "explanation": context_for(case)}
+
+    def validate_suite(self, payload):
+        with self.lock:
+            return 200, preview_suite(self.catalog.resolve_suite(payload))
+
+    def suite_preview(self, suite_id, version):
+        return preview_suite(self.suite(suite_id, version))
 
     def rule_set(self, workflow):
         if workflow not in self.workflows:
@@ -316,12 +324,19 @@ class Backend:
                 raise invalid("scoring 须为以 case_id 为键的对象。")
             definition = suite_definition(suite)
             by_id = {case["case_id"]: case for case in definition["cases"] if case["enabled"]}
+            inherit = {}
             for identity, changes in scoring.items():
                 if identity not in by_id:
                     raise invalid("scoring 包含未知或禁用的用例。")
-                fields(changes, (), ("expected", "checks", "rubric", "guard_for"))
+                fields(changes, (), ("expected", "checks", "rubric", "guard_for", "explainability"))
+                if "explainability" not in changes and "explainability" in by_id[identity]:
+                    inherit[identity] = dict(by_id[identity])
+                    by_id[identity].pop("explainability")
                 by_id[identity].update(changes)
             normalized = normalize_suite(definition)
+            for case in normalized["cases"]:
+                if case["case_id"] in inherit:
+                    inherit_metadata(inherit[case["case_id"]], case)
             normalized.update({key: suite[key] for key in ("created_at", "updated_at", "catalog_case_ids")})
             judge = self.configure_judge(normalized, payload)
             return self.begin(payload, key, digest, normalized, records, raw, judge, "rescore", repeat,
@@ -390,7 +405,7 @@ class Backend:
                 final_status["current_external_task_id"] = None
                 with self.lock:
                     write_json(directory / "records.json", collected_records)
-            report = build_report(final_status, rows)
+            report = build_report(final_status, rows, suite)
             write_json(directory / "report.json", report)
             atomic_write(directory / "report.html", render_report(report))
             # Do not expose a completed run before the execution slot is ready for its successor.
@@ -443,6 +458,28 @@ class Backend:
             self.case_spec(status["suite_id"], status["suite_version"], case_id)
             raise conflict("CASE_NOT_READY", "该用例仍无评测结果。")
         return read_json(path)
+
+    def case_explanation(self, run_id, case_id, index=None):
+        directory = run_dir(self.runs, run_id)
+        status = self.run_status(run_id)
+        result = self.case_result(run_id, case_id, index)
+        rows = result.get("attempts", [result])
+        path = directory / "suite.json"
+        context, origin = None, "persisted_result"
+        if path.is_file():
+            case = next((case for case in read_json(path).get("cases", []) if case["case_id"] == case_id), None)
+            if case is not None:
+                context, origin = context_for(case), "run_snapshot"
+        if context is None and status.get("status") == "completed":
+            contexts = self.report(run_id).get("case_contexts", {})
+            if case_id in contexts:
+                context, origin = contexts[case_id], "report_snapshot"
+        if context is None:
+            context = historical_context(rows[0])
+        return {"version": "1", "run_id": run_id, "case_id": case_id,
+                "case_version": context.get("case_version"), "scoring_revision": status.get("scoring_revision"),
+                "context_origin": origin, "context": context,
+                "attempts": [project_attempt(row, context) for row in rows]}
 
     def records(self, run_id):
         directory = run_dir(self.runs, run_id)

@@ -16,10 +16,16 @@ python examples/seven_dimensions/server.py
 
 1. 在「测试集管理」创建 Case，填写输入或多轮 turns、expected 和 checks。创建测试集时引用 Case ID，也可以导入含内嵌 Case 的测试集 JSON。
 2. 在「开始评测」选择执行模式。外部 Agent HTTP 模式使用「Agent 管理」注册的 Agent 与配置版本，可选择测试集版本、重复次数和 Judge。Fixture 可按 Case 提交模板，执行记录模式按 Case 和 repeat_index 提交每次实际记录。
-3. 在运行详情查看单次或重复执行、七维统计、规则与裁判判定、证据引用。在单题的「执行轨迹」切换卡片和 JSON 视图。报告可下载 JSON 或独立打开 HTML。
+3. 在运行详情查看 Case 场景、七维职责、检查名称与目的、预期和实际值、判定原因及证据。检查支持卡片/列表、过滤和统一选择执行次数。在单题的「执行轨迹」切换卡片和 JSON 视图；可从引用跳转到具体事件。报告可下载 JSON 或独立打开 HTML。
 4. 从历史选择两次运行比较。重新评分会复用已保存的执行记录，并生成独立的新报告。
 
 Judge 默认关闭。启用后，默认裁判为火山方舟的 doubao-seed-2-1-lite-260915。将凭据写入本机 .env 的 PROJECT_B_JUDGE_API_KEY。文本检查传入文本证据，图片检查通过 image_refs 指定执行记录中的图片证据。Judge 超时或证据无效时保留 unknown。
+
+### 评测可解释性
+
+- Case 可填写可选的 explainability（版本 1、scenario_goal、按 check_id 关联的 name/purpose/可选不适用原因）。在用例编辑器预览并编辑说明；导入套题时由后端校验和提示描述完整性。旧套题仍然可用，未填写目的会明确提示，不产生猜测的业务解释。
+- 在「开始评测」可以直接导入套题 JSON、预览标准、选择已接入的 HTTP Agent 与版本并运行；执行记录/Fixture 模式仍接受对应的执行数据文件。
+- 新报告使用本次运行冻结的有效标准；旧报告按已存证据降级而不回写。重评分使用新标准与原执行记录。解释层只读原判定，不改变判断、统计、比较 gate，也不调用 LLM 生成说明。
 
 ## 本地 HTTP Agent 演示
 
@@ -47,6 +53,8 @@ python tests/test_phase1.py --demo reports/phase1-demo
 浏览器验收需要 Node.js 22 或更新版本和 Chrome，使用独立 Mock Agent 和新数据目录。第一阶段演示导出 Fixture、导入记录和重评分三套报告及评分对比。两套演示使用本地测试服务。
 
 [后端架构与工作流](docs/backend-architecture.md) · [API 契约](docs/api-contract.md) · [核心数据结构](docs/data-model.md) · [第一阶段验收记录](docs/phase1-verification.md) · [第二阶段 Spec](docs/phase2-spec.md) · [第二阶段验收记录](docs/phase2-verification.md)
+
+[七维评测 Explainability 验收记录](docs/explainability-verification.md)
 
 ## 执行轨迹详情
 

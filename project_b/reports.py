@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from html import escape
 
 from .checks import DIMENSIONS, STATUSES, combine
+from .explainability import (DIMENSION_INFO, METHOD_LABELS, STATUS_LABELS, context_for,
+                             historical_context, project_attempt)
 
 
 def rates(counts):
@@ -46,7 +48,7 @@ def repeat_summary(case_rows, source):
     return result
 
 
-def build_report(status, rows):
+def build_report(status, rows, suite=None):
     dimensions = {dimension: distribution(row["dimensions"][dimension] for row in rows) for dimension in DIMENSIONS}
     checks = distribution(check["status"] for row in rows for check in row["checks"])
     case_rows = defaultdict(list)
@@ -82,11 +84,33 @@ def build_report(status, rows):
     if status.get("agent"):
         summary["unobservable_attempts"]["artifacts"] = sum(not row["observation"].get("artifacts") for row in rows)
         summary["http_elapsed_ms"] = metric_summary([row["execution"].get("http_elapsed_ms") for row in rows])
-    return {**status, "summary": summary, "cases": rows}
+    result = {**status, "summary": summary, "cases": rows}
+    if suite is not None:
+        result.update(explanation_version="1", case_contexts={case["case_id"]: context_for(case)
+                      for case in suite["cases"] if case["enabled"]})
+    return result
 
 
 def json_block(value):
     return "<pre>" + escape(json.dumps(value, ensure_ascii=False, indent=2)) + "</pre>"
+
+
+def explanation_value(value, kind=None):
+    if "exists" in value:
+        return "存在" if value["exists"] else "已观测容器中不存在该字段"
+    if value.get("kind") == "exists" and "value" in value:
+        return "应该存在" if value["value"] else "应该不存在"
+    if kind == "length" and "length" in value and value.get("state") == "observed":
+        # The full original is retained in the record below.
+        return f"实际长度 {value['length']}" + (json_block(value["value"]) if "value" in value else "")
+    if "value" in value:
+        return json_block(value["value"])
+    if value.get("truncated"):
+        return "<pre>" + escape(value["preview"]) + "…（完整值见原始记录）</pre>"
+    if value.get("rubric"):
+        return escape(value["rubric"])
+    return {"unobserved": "未采集", "missing": "字段不存在", "not_applicable": "不适用",
+            "not_required": "无单一预期值", "unavailable": "无法核实"}.get(value.get("state"), "未提供")
 
 
 def render_report(report):
@@ -121,10 +145,11 @@ def render_report(report):
                  "<th>不适用</th></tr></thead><tbody>")
     for dimension, counts in summary["dimensions"].items():
         cells = "".join(f"<td>{counts[state]}</td>" for state in STATUSES)
-        parts.append(f"<tr><th>{escape(dimension)}</th>{cells}</tr>")
+        name, role, _ = DIMENSION_INFO.get(dimension, (dimension, "", ""))
+        parts.append(f"<tr><th>{escape(name)}<br><small>{escape(role)}</small></th>{cells}</tr>")
     parts.append("</tbody></table>")
     for title, value in [
-        ("运行及评分器快照", {key: value for key, value in report.items() if key not in {"summary", "cases"}}),
+        ("运行及评分器快照", {key: value for key, value in report.items() if key not in {"summary", "cases", "case_contexts"}}),
         ("执行、检查和用例统计", {key: summary[key] for key in ("execution", "checks", "cases")}),
         ("耗时、Token 和成本", {key: summary[key] for key in ("agent", "judge")}),
         ("重复结果与不可观测项", {key: summary[key] for key in ("repeats", "unobservable_attempts")}),
@@ -134,18 +159,33 @@ def render_report(report):
     parts.append("<h2>用例结果</h2>")
     for row in report["cases"]:
         title = escape(row.get("title", row["case_id"]))
+        context = report.get("case_contexts", {}).get(row["case_id"]) or historical_context(row)
         execution = row["execution"]
         parts.append(f"<section><h3>{title} · 执行 {row['repeat_index'] + 1}</h3>"
                      f"<p>执行 {escape(execution['status'])} · 评测 {escape(row['case_status'])}</p>")
         if "http_elapsed_ms" in execution:
             external = escape(execution.get("external_status") or "—")
             parts.append(f"<p>HTTP {execution.get('http_status') or '—'} · {execution['http_elapsed_ms']} ms · 外部状态 {external}</p>")
+        parts.append(f"<p><b>场景：</b>{escape(context.get('description') or '该 Case 未提供业务场景描述。')}</p>")
+        if context.get("scenario_goal"):
+            parts.append(f"<p><b>任务目标：</b>{escape(context['scenario_goal'])}</p>")
+        parts.append("<details><summary>Case 输入与预期定义</summary>" + json_block({key: context[key]
+                     for key in ("case_id", "case_version", "input", "turns", "expected") if key in context}) + "</details>")
         parts.append("<ul>")
-        for check in row["checks"]:
+        for check in project_attempt(row, context)["checks"]:
             refs = ", ".join(check["evidence_refs"])
             score = f" · 评分 {check['score']:.3g}" if check.get("score") is not None else ""
-            parts.append(f"<li><b>{escape(check['check_id'])} · {escape(check['status'])}{score}</b>"
-                         f" {escape(check['reason'])} <small>{escape(refs)}</small></li>")
+            name = check.get("name") or "未命名检查 · " + check["check_id"]
+            parts.append(f"<li><h4>{escape(name)} · {escape(STATUS_LABELS.get(check['status'], check['status']))}{score}</h4>"
+                         f"<small>{escape(check['check_id'])} · {escape(DIMENSION_INFO.get(check['dimension'], ('',))[0])}</small>"
+                         f"<p><b>评测目的：</b>{escape(check.get('purpose') or '未填写评测目的')}</p>"
+                         f"<p><b>检查字段 / 方法：</b>{escape(check.get('source') or '内置规则，多证据')} · "
+                         f"{escape(METHOD_LABELS.get(check['type'], check['type']))}</p>"
+                         + (f"<p><b>评分标准：</b>{escape(check['criterion'])}</p>" if check.get("criterion") else "")
+                         + f"<div><b>预期值：</b>{explanation_value(check['target'])}</div>"
+                         f"<div><b>实际值：</b>{explanation_value(check['actual'], check['target'].get('kind'))}</div>"
+                         f"<p><b>判定原因：</b>{escape(check.get('display_reason') or '')} {escape(check.get('reason') or '未记录')}</p>"
+                         f"<p><b>证据引用：</b><code>{escape(refs or '无引用')}</code></p></li>")
         data = {key: value for key, value in row.items() if key != "checks"}
         parts.append("</ul><details><summary>用例输入、输出与执行证据</summary>"
                      + json_block(data) + "</details></section>")
