@@ -47,3 +47,15 @@ python tests/test_phase1.py --demo reports/phase1-demo
 浏览器验收需要 Node.js 22 或更新版本和 Chrome，使用独立 Mock Agent 和新数据目录。第一阶段演示导出 Fixture、导入记录和重评分三套报告及评分对比。两套演示使用本地测试服务。
 
 [后端架构与工作流](docs/backend-architecture.md) · [API 契约](docs/api-contract.md) · [核心数据结构](docs/data-model.md) · [第一阶段验收记录](docs/phase1-verification.md) · [第二阶段 Spec](docs/phase2-spec.md) · [第二阶段验收记录](docs/phase2-verification.md)
+
+## 后续开发计划
+
+### 执行轨迹详情
+
+**排期**　第二阶段 HTTP Agent 改造完成后实施。
+
+- 在评测结果的单题详情中按执行次数查看轨迹。参考 Youtu-Agent 的交互，提供可切换的卡片视图和 JSON 视图。
+- 卡片按实际步骤顺序排列，记录有阶段或角色字段时据此分组。支持逐条展开和组内全部展开，查看对话、工具名称、调用参数及返回结果。
+- 两种视图读取同一份已保存的执行轨迹。历史记录按现有字段展示，并区分「未采集轨迹」和「已采集，零条事件」。
+
+[Youtu-Agent 轨迹分析前端](https://github.com/TencentCloudADP/youtu-agent/tree/main/frontend/exp_analysis) · [执行记录数据结构](docs/data-model.md#executionrecord)
