@@ -20,10 +20,11 @@ const dimensions = {
   result: "结果", retrieval: "检索", evidence: "证据", process: "流程",
   reliability: "可靠性", efficiency: "效率", security: "权限",
 };
+const checkStatuses = ["pass", "fail", "unknown", "na"];
 const state = {
   view: "workbench", suites: [], suite: null, cases: [], active: null, candidate: null, candidates: [],
   runs: [], history: null, versions: null, version: null, historyOffset: 0, versionOffset: 0,
-  report: null, run: null, detail: null, reference: null, comparison: null, busy: false,
+  report: null, run: null, detail: null, comparison: null, busy: false,
   catalogCases: [], editor: null, runForm: null,
   teaching: null, activation: null, imported: null, importVersion: null, submitRun: null,
 };
@@ -142,6 +143,7 @@ function renderNavigation() {
   $("page-title").textContent = title;
   $("page-description").textContent = description;
   $("intro-actions").hidden = state.view !== "workbench";
+  $("import-open").hidden = state.view !== "workbench";
   for (const link of document.querySelectorAll("[data-view]")) {
     const selected = link.dataset.view === state.view;
     if (selected) link.setAttribute("aria-current", "page");
@@ -200,7 +202,7 @@ async function loadVersions(chosen = state.version?.id) {
 }
 
 async function selectSuite(suite, loadLatest = true) {
-  Object.assign(state, { suite, cases: [], run: null, report: null, detail: null, reference: null,
+  Object.assign(state, { suite, cases: [], run: null, report: null, detail: null,
     active: null, candidate: null, comparison: null, candidates: [], runs: [],
     history: null, versions: null, version: null, historyOffset: 0, versionOffset: 0 });
   $("history-filter").value = "";
@@ -265,12 +267,12 @@ function renderResults() {
   if (report) {
     $("dimension-rows").innerHTML = Object.entries(dimensions).map(([key, title]) => {
       const counts = report.summary.dimensions[key];
-      return `<div><strong>${title}</strong><span>${["pass", "fail", "unknown", "na"]
+      return `<div><strong>${title}</strong><span>${checkStatuses
         .filter((status) => counts[status] > 0)
         .map((status) => badge(status, `${label(status)} ${counts[status]}`)).join("")}</span></div>`;
     }).join("");
     const { checks, pass_rate, decidable_coverage, case_pass_rate, execution } = report.summary;
-    $("summary").innerHTML = ["pass", "fail", "unknown", "na"].map((key) =>
+    $("summary").innerHTML = checkStatuses.map((key) =>
       badge(key, `${label(key)} ${checks[key]}`)).join("") +
       `<span class="subtle">检查项通过率 ${percent(pass_rate)} · 可判定覆盖率 ${percent(decidable_coverage)}${execution ? " · Case 通过率 " + percent(case_pass_rate) + " · 执行失败 " + execution.failed : ""}</span>`;
   }
@@ -284,7 +286,7 @@ function renderResults() {
       <td>${row ? badge(caseStatus(row)) : badge("na", item.enabled === false ? "已停用" : "待运行")}</td>
       <td class="row-reason">${check ? e(check.criterion) : row ? "—" : e(item.input_ref)}</td>
       <td><button class="text-button" type="button" data-action="${row ? "case" : "spec"}"
-        data-id="${e(item.case_id)}">${row ? "查看证据" : "查看标准"}<span class="sr-only"> · ${e(item.title)}</span></button></td>
+        data-id="${e(item.case_id)}">${row ? "查看七维" : "查看标准"}<span class="sr-only"> · ${e(item.title)}</span></button></td>
     </tr>`;
   }).join("") || `<tr><td class="empty-cell" colspan="4">导入套题后可查看用例和评分标准。</td></tr>`;
   $("results-note").hidden = !!report || !state.suite;
@@ -301,39 +303,95 @@ function resolveReference(row, reference) {
   return parts.reduce((value, key) => value != null && Object.hasOwn(value, key) ? value[key] : undefined, row);
 }
 
-function renderEvidence() {
-  const { detail: selection, reference, report } = state;
-  const detail = selection?.attempts?.find((item) => item.repeat_index === state.attemptIndex) || selection;
-  $("evidence-panel").hidden = !detail;
-  if (!detail) return;
-  const evaluated = Object.hasOwn(detail, "source_task_id");
-  $("evidence-title").textContent = evaluated ? "检查与证据" : "评判标准";
-  $("evidence-meta").textContent = evaluated
-    ? `${titleFor(detail.case_id)} · 任务 ${short(detail.source_task_id)}` : titleFor(detail.case_id);
-  const checks = detail.checks.map((check) => `
-    <li><div class="check-header"><h3>${e(check.criterion)}</h3>
-      ${evaluated ? badge(check.status) : ""}
-      <span class="subtle">${e(dimensions[check.dimension] || check.dimension)}${check.required ? " · 必测" : ""}</span>
-      ${evaluated && check.status === "fail" && canTeach(detail) ? `<button class="text-button" type="button"
-        data-action="teach" data-id="${e(check.check_id)}">以此补教</button>` : ""}
+const attemptLabel = (attempt, index) => `第 ${(attempt.repeat_index ?? index) + 1} 次`;
+
+function renderCheck(check, attempt, index, evaluated) {
+  const refs = (check.evidence_refs ?? []).map((ref) => `
+    <details class="payload-details evidence-ref" data-attempt="${index}" data-ref="${e(ref)}">
+      <summary><code>${e(ref)}</code></summary><pre class="json-display"></pre>
+    </details>`).join("");
+  return `<li><div class="check-header"><h3>${e(check.criterion)}</h3>
+    ${evaluated ? badge(check.status) : ""}
+    ${check.required ? '<span class="subtle">必测</span>' : ""}
+    ${evaluated && check.status === "fail" && canTeach(attempt) ? `<button class="text-button" type="button"
+      data-action="teach" data-id="${e(check.check_id)}">以此补教</button>` : ""}
     </div>
     ${check.type === "judge" ? '<span class="subtle">LLM Judge' + (check.score == null ? "" : " · " + e(check.score)) + "</span>" : ""}
     ${check.reason ? `<p>${e(check.reason)}</p>` : ""}
-    ${check.evidence_refs?.length ? `<div class="evidence-refs">${check.evidence_refs.map((ref) =>
-      `<button type="button" data-action="reference" data-id="${e(ref)}">${e(ref)}</button>`).join("")}</div>` : ""}</li>`).join("");
-  const data = evaluated
-    ? Object.fromEntries(["execution", "input", "output", "turns", "trace", "artifacts", "metrics", "observation", "judge", "error", "evaluation_error"]
-      .map((key) => [key, detail[key]])) : { input: detail.input, turns: detail.turns, expected: detail.expected };
-  const location = reference && evaluated ? resolveReference(detail, reference) : undefined;
-  const source = report && evaluated ? `<p class="panel-note">规则 ${e(detail.applied_rule_version_id)} · 环境 ${e(detail.environment_id)}</p>` : "";
-  $("evidence-content").innerHTML = attemptsNavigation(selection, detail) + turnEvidence(detail) + `<ul class="check-list">${checks}</ul>
-    <details class="payload-details" ${reference ? "open" : ""}>
-      <summary>${evaluated ? "执行记录 JSON" : "用例预期 JSON"}</summary>
-      ${reference ? `<div class="ref-target" tabindex="-1"><code>${e(reference)}</code><pre class="json-display">${
-        e(location === undefined ? "该记录中没有对应值。" : JSON.stringify(location, null, 2))}</pre></div>` : ""}
-      <pre class="json-display">${e(JSON.stringify(data, null, 2))}</pre>
-    </details>${source}`;
+    ${!refs && check.source ? `<p><code>${e(check.source)}</code></p>` : ""}
+    ${refs}</li>`;
 }
+
+function renderEvidence() {
+  const selection = state.detail;
+  $("evidence-panel").hidden = !selection;
+  if (!selection) return;
+  const evaluated = Object.hasOwn(selection, "source_task_id");
+  const attempts = selection.attempts ?? [selection];
+  $("evidence-title").textContent = evaluated ? "检查与证据" : "评判标准";
+  const title = selection.title ?? titleFor(selection.case_id);
+  $("evidence-meta").textContent = evaluated ? `${title} · 7 个维度 · ${attempts.length} 次执行` : title;
+  const headers = evaluated ? attempts.map((attempt, index) => {
+    const counts = checkStatuses.map((status) => {
+      const count = attempt.checks.filter((check) => check.status === status).length;
+      return count ? `${label(status)} ${count}` : "";
+    }).filter(Boolean).join(" · ");
+    return `<th scope="col">${attemptLabel(attempt, index)}<small>${counts}</small></th>`;
+  }).join("") : "";
+  const rows = Object.entries(dimensions).map(([key, name]) => {
+    const groups = attempts.map((attempt) => attempt.checks.filter((check) => check.dimension === key));
+    const criteria = [...new Set(groups.flat().map((check) => check.criterion))];
+    const caption = criteria.length > 1 ? `${criteria.length} 项检查` : criteria[0] ?? "无检查项";
+    const heading = `<span><strong>${name}</strong><small>${e(caption)}</small></span>`;
+    const statuses = evaluated ? attempts.map((attempt, index) => {
+      const status = attempt.dimensions?.[key] ??
+        ["fail", "unknown", "pass"].find((value) => groups[index].some((check) => check.status === value)) ?? "na";
+      return `<td>${badge(status)}</td>`;
+    }).join("") : "";
+    const id = `dimension-detail-${key}`;
+    const button = `<button class="dimension-toggle" type="button" data-action="dimension"
+      aria-expanded="false" aria-controls="${id}"><span class="dimension-chevron" aria-hidden="true">›</span>${heading}</button>`;
+    const row = `<tr class="dimension-row"><th scope="row">${criteria.length ? button : heading}</th>${statuses}</tr>`;
+    if (!criteria.length) return row;
+    const details = groups.map((checks, index) => `<section class="attempt-detail">
+      ${evaluated ? `<h3>${attemptLabel(attempts[index], index)}</h3>` : ""}
+      ${checks.length ? `<ul class="check-list">${checks.map((check) => renderCheck(check, attempts[index], index, evaluated)).join("")}</ul>`
+        : '<p class="subtle">本次无检查项。</p>'}</section>`).join("");
+    return row + `<tr class="dimension-detail" id="${id}" hidden><td colspan="${evaluated ? attempts.length + 1 : 1}">
+      <div class="attempt-details">${details}</div></td></tr>`;
+  }).join("");
+
+  const records = evaluated ? `<details class="payload-details record-list"><summary>执行记录 JSON</summary>${
+    attempts.map((attempt, index) => `<details class="payload-details record-detail" data-attempt="${index}">
+      <summary>${attemptLabel(attempt, index)} · 任务 ${e(short(attempt.source_task_id))}</summary>
+      <div class="record-content"></div></details>`).join("")}</details>`
+    : `<details class="payload-details record-list"><summary>用例预期 JSON</summary><pre class="json-display">${
+      e(JSON.stringify({ input: selection.input, turns: selection.turns, expected: selection.expected }, null, 2))}</pre></details>`;
+  const wideTable = attempts.length > 2 ? " many-attempts" : "";
+  $("evidence-content").innerHTML = `<div class="table-scroll" role="region" aria-labelledby="evidence-title" tabindex="0">
+    <table class="dimension-table${wideTable}" style="--attempt-count: ${attempts.length}">
+    <thead><tr><th scope="col">维度与检查标准</th>${headers}</tr></thead>
+    <tbody>${rows}</tbody></table></div>${records}`;
+}
+
+$("evidence-content").addEventListener("toggle", ({ target }) => {
+  if (!target.open || !target.matches(".evidence-ref, .record-detail")) return;
+  const attempt = state.detail?.attempts?.[Number(target.dataset.attempt)] ?? state.detail;
+  if (target.matches(".evidence-ref")) {
+    const output = target.querySelector("pre");
+    if (!output.textContent) {
+      const value = resolveReference(attempt, target.dataset.ref);
+      output.textContent = value === undefined ? "该记录中没有对应值。" : JSON.stringify(value, null, 2);
+    }
+  } else {
+    const output = target.querySelector(".record-content");
+    if (output.childElementCount) return;
+    const keys = ["execution", "input", "output", "turns", "trace", "artifacts", "metrics", "observation", "judge", "error", "evaluation_error"];
+    const data = Object.fromEntries(keys.map((key) => [key, attempt[key]]));
+    output.innerHTML = turnEvidence(attempt) + `<pre class="json-display">${e(JSON.stringify(data, null, 2))}</pre>
+      <p class="panel-note">规则 ${e(attempt.applied_rule_version_id || "—")} · 环境 ${e(attempt.environment_id)}</p>`;
+  }
+}, true);
 
 function setRunOptions(id) {
   const select = $(id);
@@ -461,10 +519,10 @@ async function viewRun(runId) {
     else Object.assign(state, { suite: null, cases: [], active: null, candidate: null, comparison: null });
   }
   const report = run.status === "completed" ? await api(`/runs/${escId(runId)}/report`) : null;
-  const failed = report?.cases.find(failedCheck);
-  const casePath = "/runs/" + escId(run.run_id) + "/cases/";
-  const detail = failed && report.repeat_count > 1 ? await api(casePath + escId(failed.case_id)) : failed || null;
-  Object.assign(state, { run, report, detail, attemptIndex: failed?.repeat_index ?? null, reference: null });
+  const selected = report?.cases.find(failedCheck) ?? report?.cases[0];
+  const attempts = selected && report.cases.filter((entry) => entry.case_id === selected.case_id);
+  const detail = attempts?.length > 1 ? { ...selected, attempts } : selected ?? null;
+  Object.assign(state, { run, report, detail });
 }
 
 async function compareRuns(baselineId, candidateId) {
@@ -693,11 +751,10 @@ document.addEventListener("click", (event) => {
   }
   if (state.busy) return;
   const { action: kind, id } = target.dataset;
-  if (kind === "attempt") {
-    state.attemptIndex = Number(id);
-    state.reference = null;
-    renderEvidence();
-    syncControls();
+  if (kind === "dimension") {
+    const details = $(target.getAttribute("aria-controls"));
+    details.hidden = !details.hidden;
+    target.setAttribute("aria-expanded", String(!details.hidden));
     return;
   }
   if (["create-suite", "edit-suite", "version-suite", "delete-suite", "suite-history", "open-suite",
@@ -711,13 +768,6 @@ document.addEventListener("click", (event) => {
   if (kind === "teach-first") {
     const detail = state.report.cases.find(canTeach);
     showTeach(failedCheck(detail), detail);
-  }
-  if (kind === "reference") {
-    state.reference = id;
-    renderEvidence();
-    const focused = $("evidence-content").querySelector(".ref-target");
-    focused.focus({ preventScroll: true });
-    focused.scrollIntoView({ block: "nearest" });
   }
   if (kind === "version") action(async () => {
     state.version = await api(`/rule-versions/${escId(id)}`);
@@ -734,8 +784,6 @@ document.addEventListener("click", (event) => {
       : `/suites/${escId(suite.suite_id)}/versions/${escId(suite.suite_version)}/cases/${escId(id)}/spec`;
     action(async () => {
       state.detail = await api(path);
-      state.attemptIndex = null;
-      state.reference = null;
     }, { retry: true, focus: "evidence-title" });
   }
 });
@@ -875,14 +923,6 @@ $("catalog-form").addEventListener("submit", (event) => {
   }, { target: "catalog-error", success: editor.method === "DELETE" ? "测试集版本已删除。" : "定义已保存。" });
 });
 
-function attemptsNavigation(selection, detail) {
-  if (!selection?.attempts) return "";
-  return '<div class="toolbar attempts-nav" aria-label="重复执行">' + selection.attempts.map((row) =>
-    '<button class="button secondary" type="button" data-action="attempt" data-id="' + e(row.repeat_index) +
-    '" aria-pressed="' + (detail.repeat_index === row.repeat_index) + '">第 ' + (row.repeat_index + 1) + " 次</button>"
-  ).join("") + "</div>";
-}
-
 function turnEvidence(detail) {
   if (!detail.turns?.length || !Object.hasOwn(detail, "source_task_id")) return "";
   return '<details class="payload-details"><summary>多轮输入与输出</summary>' + detail.turns.map((turn) =>
@@ -916,7 +956,7 @@ function openRunForm(report = null) {
   $("run-file").required = !report;
   $("run-scoring-field").hidden = !report;
   $("run-error").hidden = true;
-  $("run-title").textContent = report ? "重新评分" : "发起评测";
+  $("run-title").textContent = report ? "重新评分" : "开始评测";
   $("run-submit").textContent = report ? "重新评分" : "开始评测";
   $("run-suite").textContent = report ? "来源运行 " + short(report.run_id)
     : state.suite.title + " v" + state.suite.suite_version;

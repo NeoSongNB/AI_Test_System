@@ -30,6 +30,7 @@
         <div class="suite-picker">
           <label for="suite-select">测试套题</label>
           <select id="suite-select" disabled><option>正在读取套题…</option></select>
+          <button type="button" class="button secondary" id="import-open">导入套题</button>
         </div>
         <div class="connection" id="connection"><span aria-hidden="true"></span>正在连接</div>
       </header>
@@ -41,8 +42,7 @@
             <p id="page-description">选择测试集，提交执行数据，查看七维结果。</p>
           </div>
           <div class="intro-actions" id="intro-actions">
-            <button type="button" class="button secondary" id="import-open">导入套题</button>
-            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span>发起评测</span></button>
+            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span>开始评测</span></button>
           </div>
         </header>
 
@@ -79,7 +79,7 @@
                 </div>
                 <div id="summary" class="summary-strip" hidden></div>
                 <details class="dimensions" id="dimension-panel" hidden>
-                  <summary>按维度查看</summary>
+                  <summary>套题维度汇总</summary>
                   <div id="dimension-rows" class="dimension-rows"></div>
                 </details>
                 <div class="table-scroll">
@@ -228,7 +228,7 @@
 
   <dialog id="run-dialog" aria-labelledby="run-title">
     <form id="run-form">
-      <div class="dialog-heading"><h2 id="run-title">发起评测</h2><button type="button" class="close-dialog" data-close="run-dialog" aria-label="关闭">×</button></div>
+      <div class="dialog-heading"><h2 id="run-title">开始评测</h2><button type="button" class="close-dialog" data-close="run-dialog" aria-label="关闭">×</button></div>
       <p id="run-suite" class="source-box"></p>
       <div id="run-inputs" class="stack">
         <label class="stack">执行数据<select id="run-mode"><option value="records">导入执行记录</option><option value="fixture">Fixture 模拟执行</option></select></label>
