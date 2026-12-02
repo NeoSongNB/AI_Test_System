@@ -94,7 +94,7 @@ def recover_runs(root):
         status = read_json(status_path)
         if status["status"] in {"queued", "running"}:
             status.update(
-                status="failed", current_case_id=None, finished_at=now(),
+                status="failed", current_case_id=None, current_repeat_index=None, finished_at=now(),
                 finished_cases=len(list((directory / "cases").glob("*.json"))),
                 error={"code": "INTERRUPTED", "message": "上次运行因服务重启中断。"},
             )
@@ -104,7 +104,7 @@ def recover_runs(root):
     return receipts
 
 
-def create_run(root, run_id, request, records, status):
+def create_run(root, run_id, request, records, status, *, suite, raw):
     target = root / run_id
     with TemporaryDirectory(dir=root, prefix=".new-run-") as staging:
         directory = Path(staging) / run_id
@@ -112,6 +112,8 @@ def create_run(root, run_id, request, records, status):
         (directory / "cases").mkdir()
         write_json(directory / "request.json", request)
         write_json(directory / "records.json", records)
+        write_json(directory / "source-records.json", raw)
+        write_json(directory / "suite.json", suite)
         write_json(directory / "status.json", status)
         directory.rename(target)
     return target

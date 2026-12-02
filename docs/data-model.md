@@ -1,0 +1,52 @@
+# 第一阶段核心数据结构
+
+## Suite 与 Case
+
+测试集 ID 至多 48 个字符，Case 与检查 ID 至多 64 个字符。可用小写字母、数字、下划线和短横线，首字符须为字母或数字。版本为正整数字符串。测试集拥有名称、描述、自由领域标签、一个版本下的 Case 顺序及创建和更新时间。测试集可先为空，运行须至少有一个启用 Case。
+
+Case 含 case_id、case_version、title、description、input、turns、expected、checks、tags、enabled。input 支持 JSON。多轮 turns 是按顺序保存的用户输入对象数组，最多 20 轮，比如 { "message": "请继续" }。Case 列表可分发 input 和 turns。expected、checks 及 rubric 只供评测端使用。
+
+## 声明式断言
+
+每项填写 check_id、dimension、type、source、required。填写 expected 或 expected_ref 之一，exists 可默认 true，judge 可只填 criterion。可选 applicable=false 显式标记不适用。
+
+| type | 预期规则与实例 |
+| --- | --- |
+| exists | 布尔值，默认 true。已观测的对象为空时可以确认字段不存在 |
+| equals | JSON 类型和值相等，布尔值与数字分开判断 |
+| contains / not_contains | 字符串子串、数组成员或对象键 |
+| lte / gte | 有限数字，布尔值不参与数值比较 |
+| length_equals | 字符串或数组的长度，目标为非负整数 |
+| judge | criterion 提供评分指令，source 指向已观测证据 |
+
+source 根字段可为 execution、turns、output、trace、metrics、artifacts、observation、error。接受 output.items[0].label、$.output["含点.键"]、turn:1.output.answer 等路径。expected_ref 相对于 Case 的 expected，如 expected.required_points 或 required_points。路径定位单个值。
+
+维度为 result、retrieval、evidence、process、reliability、efficiency、security。状态优先级为 fail、unknown、pass、na。缺少观测或证据时返回 unknown。未测试维度为 na。通过率为 pass / (pass + fail)，覆盖率为 (pass + fail) / (pass + fail + unknown)，分母为零时返回 null。报告分别计算 Case 与检查项指标。重复运行的 Case 汇总采用同样的优先级，另列每次执行、耗时和裁判评分波动。
+
+## ExecutionRecord
+
+| 字段 | 含义 |
+| --- | --- |
+| record_version | 当前为字符串 1 |
+| run_id、case_id、case_version、repeat_index | 本地运行、用例快照及零基执行索引 |
+| source_task_id、input_ref、environment_id | 来源任务、用例输入引用和环境标识。相同运行的环境相同，每次执行的来源任务独立 |
+| source、data_kind | 数据接收方式与数据标记，Fixture 记录明确标为 fixture |
+| execution | completed 或 failed、带时区的可选开始与结束时间、elapsed_ms、error。失败须含错误 code/message |
+| turns | 与 Case 输入一致的顺序数据，各轮含 turn_index、input、output，可选 elapsed_ms |
+| output | 任意合法 JSON，包括数组、字符串、标量和 null |
+| trace | 事件数组，各项含唯一 id、递增 seq、type 和 JSON 对象 data |
+| metrics | agent_elapsed_ms、agent_tokens、agent_cost，未知为 null，可保留其他 JSON 指标 |
+| artifacts | 产物含 id、kind、ref、version，可选 readable |
+| observation | input_output、trace、token_usage、business_state、cost 的观测标记 |
+
+trace=[] 且 observation.trace=true 表示观测到零个事件，false 表示没有观测能力。没有 Trace 时依赖它的检查返回 unknown 或显式 na。Fixture 模板可由运行器复制为独立记录。导入模式支持 data_kind=fixture 标记模拟输入。对多轮导入，完成且可观测的记录需包含每轮，失败可保留已完成的前缀。
+
+API 分别保存原始输入、规范化记录和评测结果。input 最大 64 KiB，单轮输出与最终输出最大 128 KiB，单记录 Trace 最大 256 KiB 且最多 500 个事件，单记录 turns 最大 384 KiB。请求与运行总量另外受 API 限制。
+
+## CheckResult、JudgeResult 和 Report
+
+检查结果含 check_id、dimension、required、criterion、status、reason、evidence_refs。Case 结果通过 rule_results 和 judge_results 分开保存两类结果，同时提供 checks 兼容列表。声明式 Judge 使用 check_id、status、score（0–1 或 unknown 时 null）、reason、evidence_refs 的结构化响应，引用必须在请求所列候选中。旧语义检查仍支持验证原文引句。
+
+Judge usage 单独保存 model、tokens、input_tokens、output_tokens、elapsed_ms、cost 和 currency。按显式配置的输入、输出单价估算成本。缺少用量或单价时 cost 为 null。裁判错误保留原因，确定性检查由自己的证据判定。
+
+HTML 和 JSON 报告固化每次执行的数据来源、Suite 和 Case 版本、评分配置、结果与证据。重评分沿用记录来源并携带新评估版本。原报告仍可独立打开。

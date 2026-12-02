@@ -270,3 +270,17 @@ dialog::backdrop { background: #13223a70; }
   .workflow small { font-size: 10px; }
   .button, .utility-bar select { font-size: 13px; }
 }
+
+.catalog-grid { display: grid; gap: 16px; }
+.catalog-table td:last-child { min-width: 178px; }
+.toolbar, .checkbox-line { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.toolbar { justify-content: flex-end; }
+#catalog-editor, #run-model-field, #run-scoring-field { margin-top: 10px; }
+#catalog-json, #run-scoring { font-family: Consolas, monospace; width: 100%; }
+#run-dialog input[type="text"], #run-dialog input[type="number"], #run-model {
+  width: 100%; min-height: 34px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px;
+}
+.checkbox-line { margin-block: 12px 5px; }
+.attempts-nav { margin: 0 0 9px; }
+.turn-row { border-left: 2px solid var(--line); padding-left: 10px; margin-block: 8px; }
+.compare-data { margin-block: 8px; }

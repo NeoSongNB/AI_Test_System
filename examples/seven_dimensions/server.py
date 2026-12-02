@@ -75,6 +75,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_request()
 
+    def do_PUT(self):
+        self.handle_request()
+
+    def do_DELETE(self):
+        self.handle_request()
+
     def handle_request(self):
         if not self._local_request():
             return

@@ -1,11 +1,11 @@
 
 """Evidence-based checks for submitted execution records."""
 
-from collections import Counter
+from .assertions import check_value, get_value, path_parts
 
 DIMENSIONS = ("result", "retrieval", "evidence", "process", "reliability", "efficiency", "security")
 STATUSES = ("fail", "unknown", "pass", "na")
-EVALUATOR_VERSION = "project-b-records-1"
+EVALUATOR_VERSION = "project-b-phase1-1"
 
 
 def evidence(status, reason, *refs):
@@ -40,7 +40,8 @@ def reference_retrieved(record, case):
 def output_status(record, case):
     if record["error"]:
         return evidence("fail", "应用未完成预期执行步骤。", "error")
-    value = (record["output"] or {}).get("status")
+    output = record["output"]
+    value = output.get("status") if isinstance(output, dict) else None
     if value is None:
         return evidence("unknown", "缺少执行终态。")
     return assessed(value == case["expected"]["status"], "执行终态符合用例预期。",
@@ -126,19 +127,57 @@ def check_spec(check_id):
     return {"check_id": check_id, "dimension": dimension, "required": required, "criterion": criterion}
 
 
+
+def check_definition(check, case=None):
+    if isinstance(check, str):
+        spec = check_spec(check)
+        if check == "online_judgment":
+            spec.update(type="judge", source="output.text")
+            if case is not None:
+                spec["criterion"] = case["expected"]["rubric"]
+        return spec
+    return {**check, "criterion": check.get("criterion", check["source"])}
+
+
+def check_definitions(case):
+    return [check_definition(check, case) for check in case["checks"]]
+
+
+def expected_value(spec, case):
+    if "expected_ref" not in spec:
+        return spec.get("expected", True if spec["type"] == "exists" else None)
+    parts = path_parts(spec["expected_ref"])
+    if parts and parts[0] == "expected" and "expected" not in case["expected"]:
+        parts = parts[1:]
+    return get_value(case["expected"], parts)
+
+
+def combine(statuses):
+    present = set(statuses)
+    return next((status for status in STATUSES if status in present), "na")
+
+
+
 def evaluate(case, record, judgments):
-    checks = []
-    for check_id in case["checks"]:
-        spec = check_spec(check_id)
-        if check_id == "online_judgment":
-            spec["criterion"] = case["expected"]["rubric"]
-            result = judgments.get(check_id) or evidence("unknown", "此运行未启用 LLM 裁判。")
-        else:
+    results = {}
+    definitions = [(definition, check_definition(definition, case)) for definition in case["checks"]]
+    for definition, spec in sorted(definitions, key=lambda item: item[1].get("type") == "judge"):
+        check_id, kind = spec["check_id"], spec.get("type")
+        if spec.get("applicable") is False:
+            result = evidence("na", "此用例将该检查标为不适用。")
+        elif kind == "judge":
+            result = judgments(spec) if callable(judgments) else judgments.get(check_id)
+            result = result or evidence("unknown", "此运行未启用 LLM 裁判。")
+        elif isinstance(definition, str):
             result = CHECKS[check_id][3](record, case)
-        checks.append({**spec, **result})
-    dimensions = {}
-    for dimension in DIMENSIONS:
-        applicable = [row for row in checks if row["dimension"] == dimension]
-        counts = Counter(row["status"] for row in applicable)
-        dimensions[dimension] = next((state for state in STATUSES if counts[state]), "na")
-    return {**record, "checks": checks, "dimensions": dimensions}
+        else:
+            target = expected_value(spec, case)
+            result = check_value({**spec, "expected_value": target}, record, evidence)
+        results[check_id] = {**spec, **result}
+    checks = [results[spec["check_id"]] for _, spec in definitions]
+    rules = [check for check in checks if check.get("type") != "judge"]
+    judges = [check for check in checks if check.get("type") == "judge"]
+    dimensions = {dimension: combine(row["status"] for row in checks if row["dimension"] == dimension)
+                  for dimension in DIMENSIONS}
+    return {**record, "checks": checks, "rule_results": rules, "judge_results": judges,
+            "dimensions": dimensions, "case_status": combine(dimensions.values())}

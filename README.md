@@ -1,27 +1,33 @@
 # AI_Test_System · Agent 评测工作台
 
-项目 B 提供本地套题管理、基于执行记录的七维评测和规则回归。新数据目录没有预置套题、用例、运行或规则版本。
+项目 B 第一阶段提供独立的内部评测引擎。用户创建测试集及 Case，选择 Fixture 或导入已有执行记录，运行确定性断言和可选 LLM Judge，然后查看七维报告、比较历史或重新评分。新数据目录为空。
 
-## 快速开始
+## 启动
 
-需要 Python 3.10 或更高版本。后端使用 Python 标准库，前端使用原生 HTML、CSS 和 JavaScript，共用一个本地监听端口。
+使用 Python 3.10 或更高版本。后端依赖 Python 标准库，工作台使用原生 HTML、CSS 和 JavaScript。两者共用一个本地端口。
 
 ```powershell
 python examples/seven_dimensions/server.py
-python -m unittest discover -s tests -v
 ```
 
-打开 [本地工作台](http://127.0.0.1:8765/)。数据默认保存在 Git 忽略的 `reports/project_b/`，可用 `--project-b-data 路径` 指定独立目录，用 `--port 端口` 指定端口。
+打开 [本地工作台](http://127.0.0.1:8765/)。默认数据目录为 Git 忽略的 reports/project_b。使用 --project-b-data 指定隔离目录，使用 --port 指定端口。
 
-## 评测流程
+## 使用流程
 
-1. 在工作台导入自己的套题 JSON，或调用 `POST /api/v1/suites`。套题由 ID 和版本标识，每道用例有独立输入与检查标准。
-2. 按用例准备执行记录。通过工作台的「导入基线记录」或 `POST /api/v1/runs` 提交，运行器按检查项生成七维结果、证据引用及 JSON/HTML 报告。
-3. 可从基线失败项创建候选规则。提交使用候选规则的独立执行记录后，对比同一套题的基线与候选。回归门槛通过后，可人工确认启用。
-4. 运行历史、报告和规则版本保存在本地，服务重启后仍可查询。重启中断的任务会标记为失败，已保存的用例结果可继续查看。
+1. 在「测试集管理」创建 Case，填写输入或多轮 turns、expected 和 checks。创建测试集时引用 Case ID，也可以导入含内嵌 Case 的测试集 JSON。
+2. 在「发起评测」选择数据来源、重复次数与 Judge 配置。Fixture 可按 Case 提交模板，导入模式按 Case 和 repeat_index 提交每次实际记录。
+3. 在运行详情查看单次或重复执行、七维统计、规则与裁判判定、证据引用。报告可下载 JSON 或独立打开 HTML。
+4. 从历史选择两次运行比较。重新评分会复用已保存的执行记录，并生成独立的新报告。
 
-## LLM Judge
+Judge 默认关闭。启用前使用 .env.example 配置独立模型端点、本地凭据和可选单价。Judge 超时或证据无效时保留 unknown。
 
-确定性检查默认可在本地运行。需要语义裁判时，将 `.env.example` 复制为本地 `.env`，按需配置裁判端点与模型，并在运行请求中设置 `"judge_profile": "llm"`。裁判针对含 `online_judgment` 检查且提供有效答复的用例，向配置的 Chat Completions 端点发出一次请求。没有可核对证据时，评分保留为 `unknown`。自动化测试使用本地替身。
+## 验证和演示
 
-完整的套题字段、执行记录、检查项、API 和存储说明见 [后端架构文档](docs/backend-architecture.md)。
+```powershell
+python -m unittest discover -s tests -v
+python tests/test_phase1.py --demo reports/phase1-demo
+```
+
+演示导出 Fixture、导入记录和重评分三套 JSON/HTML 报告及评分对比。Fixture 使用虚构数据和回环地址上的裁判替身，演示数据写在隔离目录。
+
+[后端架构与工作流](docs/backend-architecture.md) · [API 契约](docs/api-contract.md) · [核心数据结构](docs/data-model.md) · [第一阶段验收记录](docs/phase1-verification.md)

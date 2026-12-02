@@ -1,6 +1,8 @@
 
 """Compare completed runs and decide whether a candidate can be activated."""
 
+from .checks import DIMENSIONS, combine
+
 
 COMPARABLE_FIELDS = (
     "suite_id", "suite_version", "workflow", "mode", "environment_id",
@@ -75,3 +77,62 @@ def compare(baseline, candidate, version, suite):
     result.update(gate="fail" if failures else "inconclusive" if unknowns else "pass",
                   reasons=failures + unknowns)
     return result
+
+
+def compare_runs(baseline, candidate):
+    """Describe comparable observations and retain diffs for rescoring audits."""
+    left_rows = {(row["case_id"], row.get("repeat_index", 0)): row for row in baseline["cases"]}
+    right_rows = {(row["case_id"], row.get("repeat_index", 0)): row for row in candidate["cases"]}
+    before, after = baseline["run_id"], candidate["run_id"]
+    shared_source = (baseline.get("record_source_run_id") or before) == (candidate.get("record_source_run_id") or after)
+    keys = ("suite_id", "suite_version", "environment_id", "evaluator_version", "judge_profile",
+            "repeat_count", "scoring_revision", "case_versions", "rule_version_id")
+    reasons = [f"{key} 不一致。" for key in keys if baseline.get(key) != candidate.get(key)]
+    if baseline.get("execution_source", baseline["mode"]) != candidate.get("execution_source", candidate["mode"]):
+        reasons.append("执行数据来源不一致。")
+    if left_rows.keys() != right_rows.keys():
+        reasons.append("用例或重复执行集合不一致。")
+    changes, case_changes, dimension_changes, metrics, gaps = [], [], [], [], []
+    definition_changed = False
+    for identity in sorted(left_rows.keys() & right_rows.keys()):
+        left, right = left_rows[identity], right_rows[identity]
+        label = {"case_id": identity[0], "repeat_index": identity[1]}
+        old = left.get("case_status") or combine(left["dimensions"].values())
+        new = right.get("case_status") or combine(right["dimensions"].values())
+        if old != new:
+            case_changes.append({**label, "before": old, "after": new})
+        for dimension in DIMENSIONS:
+            old, new = left["dimensions"][dimension], right["dimensions"][dimension]
+            if old != new:
+                dimension_changes.append({**label, "dimension": dimension, "before": old, "after": new})
+        first = {row["check_id"]: row for row in left["checks"]}
+        second = {row["check_id"]: row for row in right["checks"]}
+        definition_changed |= first.keys() != second.keys()
+        for key in sorted(first.keys() | second.keys()):
+            previous, current = first.get(key, {}), second.get(key, {})
+            old, new = previous.get("status"), current.get("status")
+            if new == "unknown":
+                gaps.append({**label, "check_id": key, "required": current["required"], "reason": current["reason"]})
+            if old != new or previous.get("score") != current.get("score"):
+                changes.append({**label, "check_id": key, "before": old, "after": new,
+                                "before_score": previous.get("score"), "after_score": current.get("score"),
+                                "before_refs": previous.get("evidence_refs", []),
+                                "after_refs": current.get("evidence_refs", [])})
+        for name in ("agent_elapsed_ms", "agent_tokens", "agent_cost"):
+            old, new = left.get("metrics", {}).get(name), right.get("metrics", {}).get(name)
+            if old is not None or new is not None:
+                metrics.append({**label, "metric": name, "before": old, "after": new,
+                                "delta": new - old if old is not None and new is not None else None})
+    if definition_changed:
+        reasons.append("检查项集合不一致。")
+    new_failures = [row for row in changes if row["after"] == "fail" and row["before"] != "fail"]
+    fixed = [row for row in changes if row["before"] == "fail" and row["after"] == "pass"]
+    unknown = [row for row in changes if row["after"] == "unknown"]
+    judge_totals = {label: report.get("summary", {}).get("judge") for label, report in (
+        ("before", baseline), ("after", candidate))}
+    return {"baseline_run_id": before, "candidate_run_id": after, "comparable": not reasons,
+            "scope": "scoring" if shared_source and before != after else "execution",
+            "gate": "inconclusive" if reasons else "fail" if new_failures else "inconclusive" if any(gap["required"] for gap in gaps) else "pass",
+            "reasons": reasons, "changes": changes, "case_changes": case_changes,
+            "dimension_changes": dimension_changes, "metrics": metrics, "judge_totals": judge_totals,
+            "new_failures": new_failures, "fixed_failures": fixed, "new_unknown": unknown, "evidence_gaps": gaps}

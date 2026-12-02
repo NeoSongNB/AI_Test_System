@@ -268,7 +268,7 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(self.get("/runs")["items"], [])
         self.assertEqual(list((self.root / "rules").iterdir()), [])
         self.assertEqual(request(port, "GET", "/"), request(port, "GET", "/project-b"))
-        self.assertIn("自进化评测工作台".encode(), request(port, "GET", "/"))
+        self.assertIn("Agent 评测工作台".encode(), request(port, "GET", "/"))
         self.assertTrue(request(port, "GET", "/project-b/app.js"))
         self.assertTrue(request(port, "GET", "/project-b/styles.css"))
         for route in ("/api/cases", "/api/config", "/app.js", "/docs/demo/"):

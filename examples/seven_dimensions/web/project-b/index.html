@@ -19,6 +19,7 @@
 
       <nav class="navigation" aria-label="主导航">
         <a href="#workbench" data-view="workbench" aria-current="page"><span aria-hidden="true">⊞</span>评测工作台</a>
+        <a href="#catalog" data-view="catalog"><span aria-hidden="true">▤</span>测试集管理</a>
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
       </nav>
@@ -36,12 +37,12 @@
       <main id="main">
         <header class="page-intro">
           <div>
-            <h1 id="page-title">自进化评测工作台</h1>
-            <p id="page-description">运行套题、核对失败证据，再用回归结果验证修正规则。</p>
+            <h1 id="page-title">Agent 评测工作台</h1>
+            <p id="page-description">选择测试集，提交执行数据，查看七维结果。</p>
           </div>
           <div class="intro-actions" id="intro-actions">
             <button type="button" class="button secondary" id="import-open">导入套题</button>
-            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span>导入基线记录</span></button>
+            <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span>发起评测</span></button>
           </div>
         </header>
 
@@ -58,10 +59,10 @@
               <span class="subtle" id="workflow-scope">等待套题</span>
             </div>
             <ol class="workflow" id="workflow-steps">
-              <li><span class="step-marker">1</span><div><strong>提交基线记录</strong><small>使用当前生效版本</small></div></li>
-              <li><span class="step-marker">2</span><div><strong>补教规则</strong><small>从失败检查项创建候选</small></div></li>
-              <li><span class="step-marker">3</span><div><strong>对比回归</strong><small>用同一套题验证修正</small></div></li>
-              <li><span class="step-marker">4</span><div><strong>确认启用</strong><small>更新当前生效规则版本</small></div></li>
+              <li><span class="step-marker">1</span><div><strong>选择测试集</strong><small>固定用例和版本</small></div></li>
+              <li><span class="step-marker">2</span><div><strong>提交执行数据</strong><small>Fixture 或已有记录</small></div></li>
+              <li><span class="step-marker">3</span><div><strong>查看七维评测</strong><small>规则、裁判与证据</small></div></li>
+              <li><span class="step-marker">4</span><div><strong>比较历史</strong><small>回归对比或重新评分</small></div></li>
             </ol>
           </section>
 
@@ -70,7 +71,11 @@
               <section class="panel" aria-labelledby="results-title">
                 <div class="panel-heading">
                   <div><h2 id="results-title">评测结果</h2><p id="results-meta">正在读取套题…</p></div>
-                  <a href="#" id="report-link" class="text-link" target="_blank" rel="noopener" hidden>完整报告 <span aria-hidden="true">↗</span></a>
+                  <div class="toolbar" id="report-tools" hidden>
+                    <a href="#" id="report-link" class="text-link" target="_blank" rel="noopener">HTML</a>
+                    <a href="#" id="report-json" class="text-link" download>JSON</a>
+                    <button class="text-button" type="button" id="rescore-open">重新评分</button>
+                  </div>
                 </div>
                 <div id="summary" class="summary-strip" hidden></div>
                 <details class="dimensions" id="dimension-panel" hidden>
@@ -93,17 +98,21 @@
 
             <div class="side-column">
               <section class="panel" aria-labelledby="rules-title">
-                <div class="panel-heading"><h2 id="rules-title">规则与回归</h2><a class="text-link" href="#versions">版本记录</a></div>
+                <div class="panel-heading"><h2 id="rules-title">历史对比</h2></div>
                 <div class="side-body">
-                  <div class="active-rule" id="active-rule" aria-live="polite"><span>当前生效</span><strong>—</strong></div>
-                  <div id="candidate-controls"></div>
-                  <details id="manual-compare" class="manual-compare">
+                  <p id="comparison-empty" class="subtle">完成两次评测后即可选择运行对比。</p>
+                  <details id="manual-compare" class="manual-compare" open>
                     <summary>选择历史运行对比</summary>
                     <form class="stack" id="compare-form">
                       <label>基线运行<select id="compare-baseline" required></select></label>
                       <label>候选运行<select id="compare-candidate" required></select></label>
                       <button type="submit" class="button secondary" id="compare-submit" disabled>比较运行</button>
                     </form>
+                  </details>
+                  <details id="legacy-rules" class="manual-compare" hidden>
+                    <summary>候选规则与启用</summary>
+                    <div class="active-rule" id="active-rule"></div>
+                    <div id="candidate-controls"></div>
                   </details>
                 </div>
               </section>
@@ -112,6 +121,35 @@
                 <div class="side-body" id="comparison-content"></div>
               </section>
             </div>
+          </div>
+        </section>
+
+        <section id="view-catalog" aria-labelledby="page-title" hidden>
+          <div class="catalog-grid">
+            <section class="panel">
+              <div class="panel-heading">
+                <h2>测试集与版本</h2>
+                <button type="button" class="button primary" data-action="create-suite">创建测试集</button>
+              </div>
+              <div class="table-scroll">
+                <table class="catalog-table">
+                  <thead><tr><th scope="col">名称</th><th scope="col">版本</th><th scope="col">用例</th><th scope="col">操作</th></tr></thead>
+                  <tbody id="catalog-suites"></tbody>
+                </table>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="panel-heading">
+                <h2>用例库</h2>
+                <button type="button" class="button secondary" data-action="create-case">创建用例</button>
+              </div>
+              <div class="table-scroll">
+                <table class="catalog-table">
+                  <thead><tr><th scope="col">用例</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+                  <tbody id="catalog-cases"></tbody>
+                </table>
+              </div>
+            </section>
           </div>
         </section>
 
@@ -126,7 +164,7 @@
             </div>
             <div class="table-scroll">
               <table class="history-table">
-                <thead><tr><th scope="col">运行 ID</th><th scope="col">版本</th><th scope="col">模式</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                <thead><tr><th scope="col">运行 ID</th><th scope="col">测试集版本</th><th scope="col">数据来源</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
                 <tbody id="history-rows"></tbody>
               </table>
             </div>
@@ -175,6 +213,35 @@
       <p id="import-preview" class="import-preview" hidden></p>
       <p class="dialog-error" id="import-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close="import-dialog">取消</button><button type="submit" class="button primary" id="import-submit" disabled>保存套题</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="catalog-dialog" aria-labelledby="catalog-title">
+    <form id="catalog-form">
+      <div class="dialog-heading"><h2 id="catalog-title"></h2><button type="button" class="close-dialog" data-close="catalog-dialog" aria-label="关闭">×</button></div>
+      <p class="subtle" id="catalog-help"></p>
+      <label class="stack" id="catalog-editor">定义 JSON<textarea id="catalog-json" rows="12" spellcheck="false"></textarea></label>
+      <p class="dialog-error" id="catalog-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close="catalog-dialog">取消</button><button type="submit" id="catalog-save" class="button primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="run-dialog" aria-labelledby="run-title">
+    <form id="run-form">
+      <div class="dialog-heading"><h2 id="run-title">发起评测</h2><button type="button" class="close-dialog" data-close="run-dialog" aria-label="关闭">×</button></div>
+      <p id="run-suite" class="source-box"></p>
+      <div id="run-inputs" class="stack">
+        <label class="stack">执行数据<select id="run-mode"><option value="records">导入执行记录</option><option value="fixture">Fixture 模拟执行</option></select></label>
+        <label class="stack">每道用例执行次数<input id="run-repeat" type="number" min="1" max="10" value="1" required></label>
+        <label class="file-field">执行数据 JSON<input id="run-file" type="file" accept=".json,application/json"></label>
+        <p class="subtle">支持记录数组，或包含 records / fixtures 的 JSON 对象。</p>
+      </div>
+      <label class="checkbox-line"><input type="checkbox" id="run-judge">启用 LLM Judge</label>
+      <label class="stack" id="run-model-field" hidden>裁判模型<input id="run-model" maxlength="512" placeholder="使用本机配置的默认模型"></label>
+      <p class="subtle" id="run-judge-help" hidden>每个适用的 Judge 检查会调用一次配置的模型端点。</p>
+      <label class="stack" id="run-scoring-field" hidden>评分标准改动（可选 JSON）<textarea rows="5" id="run-scoring" spellcheck="false" placeholder="以 case_id 为键"></textarea></label>
+      <p class="dialog-error" id="run-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close="run-dialog">取消</button><button type="submit" id="run-submit" class="button primary">开始评测</button></div>
     </form>
   </dialog>
 

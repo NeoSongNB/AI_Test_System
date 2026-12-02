@@ -7,7 +7,8 @@ import re
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from .service import RULE_STATES, RUN_MODES, RUN_STATES
+from .data import version_id
+from .service import RULE_STATES, RUN_MODES, RUN_STATES, paginate
 from .store import ApiError, invalid, missing
 
 
@@ -15,7 +16,9 @@ LOGGER = logging.getLogger(__name__)
 MAX_BODY_BYTES = 1024 * 1024
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SUITE_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/cases(?:/([^/]+)/spec)?")
-RUN_PATH = re.compile(r"/runs/([^/]+)(?:/(report|cases/([^/]+)))?")
+RUN_PATH = re.compile(r"/runs/([^/]+)(?:/(report|records|rescore|cases/([^/]+)))?")
+CATALOG_SUITE_PATH = re.compile(r"/suites/([^/]+)(?:/(cases|versions))?")
+CATALOG_CASE_PATH = re.compile(r"/cases/([^/]+)")
 RULE_PATH = re.compile(r"/rule-versions/([^/]+)(/activate)?")
 
 
@@ -85,9 +88,26 @@ def read_route(backend, path, query):
             return backend.case_spec(suite_id, version, case_id)
         return backend.list_cases(suite_id, version, *page(parameters(query, ("offset", "limit"))))
 
+    if match := CATALOG_SUITE_PATH.fullmatch(path):
+        identity, resource = match.groups()
+        if resource == "cases":
+            args = parameters(query, ("version", "offset", "limit"))
+            version = args.pop("version", None)
+            if version is not None and not version_id(version):
+                raise invalid("测试集版本无效。")
+            return backend.list_cases(identity, version, *page(args), detailed=True)
+        if resource is None:
+            args = parameters(query, ("version",))
+            return backend.catalog.suite_detail(identity, args.get("version"), backend.run_statuses())
+    if path == "/cases":
+        args = parameters(query, ("offset", "limit"))
+        return paginate(backend.catalog.list_cases(backend.run_statuses()), *page(args))
+    if match := CATALOG_CASE_PATH.fullmatch(path):
+        args = parameters(query, ("version",))
+        return backend.catalog.case_detail(match[1], args.get("version"), backend.run_statuses())
+
     if path == "/runs":
-        args = parameters(query, ("suite_id", "workflow", "mode", "status", "offset", "limit"))
-        choice(args, "workflow", backend.workflows)
+        args = parameters(query, ("suite_id", "suite_version", "workflow", "mode", "status", "offset", "limit"))
         choice(args, "mode", RUN_MODES)
         choice(args, "status", RUN_STATES)
         pagination = page(args)
@@ -97,10 +117,15 @@ def read_route(backend, path, query):
         if resource == "report":
             args = parameters(query, ("format",))
             return backend.report(run_id, choice(args, "format", ("json", "html")) or "json")
-        parameters(query)
         if case_id is not None:
-            return backend.case_result(run_id, case_id)
-        return backend.run_status(run_id)
+            args = parameters(query, ("repeat_index",))
+            index = int(args["repeat_index"]) if "repeat_index" in args else None
+            return backend.case_result(run_id, case_id, index)
+        parameters(query)
+        if resource == "records":
+            return backend.records(run_id)
+        if resource is None:
+            return backend.run_status(run_id)
 
     if path == "/rule-versions":
         args = parameters(query, ("workflow", "status", "offset", "limit"))
@@ -117,11 +142,29 @@ def read_route(backend, path, query):
     raise missing("接口")
 
 
-def write_route(backend, path, handler):
+def write_route(backend, path, handler, query):
+    if handler.command == "DELETE":
+        args = parameters(query, ("version",))
+        if (match := CATALOG_SUITE_PATH.fullmatch(path)) and match[2] is None:
+            return backend.delete_suite(match[1], args.get("version"))
+        raise missing("接口")
+    parameters(query)
+    if handler.command == "PUT":
+        if (match := CATALOG_SUITE_PATH.fullmatch(path)) and match[2] is None:
+            return backend.change_suite(match[1], read_body(handler))
+        if match := CATALOG_CASE_PATH.fullmatch(path):
+            return backend.save_case(read_body(handler), match[1])
+        raise missing("接口")
     if path == "/suites":
         return backend.register_suite(read_body(handler))
+    if (match := CATALOG_SUITE_PATH.fullmatch(path)) and match[2] == "versions":
+        return backend.change_suite(match[1], read_body(handler), new_version=True)
+    if path == "/cases":
+        return backend.save_case(read_body(handler))
     if path == "/runs":
         return backend.start(read_body(handler), request_key(handler))
+    if (match := RUN_PATH.fullmatch(path)) and match[2] == "rescore":
+        return backend.rescore(match[1], read_body(handler), request_key(handler))
     if path == "/rule-versions":
         return backend.create_candidate(read_body(handler), request_key(handler))
     if (match := RULE_PATH.fullmatch(path)) and match[2] is not None:
@@ -141,8 +184,7 @@ def dispatch(handler, path):
                 payload = read_route(backend, resource, query)
             status = 200
         else:
-            parameters(query)
-            status, payload = write_route(backend, resource, handler)
+            status, payload = write_route(backend, resource, handler, query)
     except ApiError as exc:
         status, payload = exc.status, exc.body
     except ValueError:
