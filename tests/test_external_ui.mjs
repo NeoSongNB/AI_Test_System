@@ -1,7 +1,7 @@
 /* Browser acceptance for the workbench, using a separate Python Mock process. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -179,6 +179,18 @@ async function startFromWorkbench(id, version, repeat, shouldSeeProgress) {
   assert.match(await readText("#evidence-content"), /HTTP 200/);
   await click('[aria-controls="dimension-detail-evidence"]');
   assert.match(await readText("#dimension-detail-evidence"), /购物|cart|证据/);
+  const attempts = report.cases.filter((entry) => entry.case_id === "shopping_001");
+  await click(".trajectory-event > summary");
+  await waitFor(() => visible(".trajectory-field"), "tool trace payload");
+  assert.match(await readText(".trajectory-event-body"), /调用参数.*product_id.*返回结果/s);
+  await click('[data-trace-view="json"]');
+  assert.deepEqual(JSON.parse(await readText("#trajectory-json")), attempts[0].trace);
+  if (repeat > 1) {
+    await change("#trajectory-attempt", "1");
+    assert.deepEqual(JSON.parse(await readText("#trajectory-json")), attempts[1].trace);
+  }
+  await click('[data-trace-view="cards"]');
+  assert.equal(await visible("#trajectory-cards"), true);
   const htmlLink = await evaluate("document.querySelector('#report-link').href");
   const html = await fetch(htmlLink).then((res) => res.text());
   assert.match(html, /七维结果/);
@@ -187,6 +199,84 @@ async function startFromWorkbench(id, version, repeat, shouldSeeProgress) {
   await writeFile(join(output, name + ".json"), JSON.stringify(report, null, 2) + "\n");
   await writeFile(join(output, name + ".html"), html);
   return report.run_id;
+}
+
+async function verifyTrajectoryStates(url) {
+  async function post(path, data) {
+    const response = await fetch(url + "/api/v1" + path, {
+      method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+      body: JSON.stringify(data),
+    });
+    const body = await response.json();
+    assert.ok(response.ok, JSON.stringify(body));
+    return body;
+  }
+
+  const suite = { suite_id: "trajectory-demo", version: "1", name: "轨迹视图验证", cases: [
+    { case_id: "steps", title: "核对工具调用", input: "查看可用库存", checks: [
+      { check_id: "output", dimension: "result", type: "equals", source: "output", expected: "已确认", required: true },
+    ] },
+  ] };
+  const trace = [
+    { id: "plan", seq: 0, type: "message", stage: "规划", data: { role: "assistant", content: "先获取库存" } },
+    { id: "call", seq: 2, type: "tool_call", data: { stage: "查询", tool: "inventory", args: { code: "P102" }, result: { remaining: 4 } } },
+    { id: "answer", seq: 3, type: "message", data: { stage: "查询", role: "assistant", content: "剩余 <b>4</b> 件" } },
+    { id: "review", seq: 7, type: "message", data: { stage: "规划", role: "assistant", content: "结束" } },
+  ];
+  await post("/suites", suite);
+  const { run_id: runId } = await post("/runs", {
+    suite_id: suite.suite_id, suite_version: "1", mode: "fixture", judge_profile: "off", repeat_count: 3,
+    fixtures: [
+      { case_id: "steps", repeat_index: 0, output: "已确认", trace },
+      { case_id: "steps", repeat_index: 1, output: "已确认", trace: [] },
+      { case_id: "steps", repeat_index: 2, output: "已确认" },
+    ],
+  });
+  await waitFor(async () => (await fetch(url + "/api/v1/runs/" + runId).then((result) => result.json())).status === "completed",
+    "trajectory fixture run");
+  await show(url + "/?trajectory-check#history");
+  await change("#suite-select", "trajectory-demo@1");
+  await click('[data-action="run-detail"][data-id="' + runId + '"]');
+  await waitFor(() => visible(".trajectory-group"), "trajectory groups");
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.trajectory-group-toggle'), button => button.textContent.trim().replace(/\\s+/g, ' '))"),
+    ["› 规划 1 条", "› 查询 2 条", "› 规划 1 条"]);
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.trajectory-sequence'), part => part.textContent)"),
+    ["#0", "#2", "#3", "#7"]);
+  const group = "#trajectory-group-1";
+  const groupToggle = '[data-trace-action="group"][aria-controls="trajectory-group-1"]';
+  const expand = '[data-trace-action="expand"][aria-controls="trajectory-group-1"]';
+  await click(expand);
+  await waitFor(async () => (await readText(group)).includes("剩余 <b>4</b> 件"), "expanded trace content");
+  assert.equal(await evaluate("document.querySelectorAll('#trajectory-group-1 details[open]').length"), 2);
+  assert.equal(await evaluate("document.querySelectorAll('#trajectory-group-1 pre b').length"), 0);
+  await click(expand);
+  assert.equal(await evaluate("document.querySelectorAll('#trajectory-group-1 details[open]').length"), 0);
+  await click(groupToggle);
+  assert.equal(await visible(group), false);
+  await click(groupToggle);
+  assert.equal(await visible(group), true);
+  await click('[data-trace-view="json"]');
+  assert.deepEqual(JSON.parse(await readText("#trajectory-json")), trace);
+  await change("#trajectory-attempt", "1");
+  assert.deepEqual(JSON.parse(await readText("#trajectory-json")), []);
+  await click('[data-trace-view="cards"]');
+  assert.match(await readText("#trajectory-empty"), /已采集轨迹，共 0 条事件/);
+  await change("#trajectory-attempt", "2");
+  assert.match(await readText("#trajectory-empty"), /未采集轨迹/);
+  await click('[data-trace-view="json"]');
+  assert.equal(await visible("#trajectory-json"), false);
+  await change("#trajectory-attempt", "0");
+  assert.deepEqual(JSON.parse(await readText("#trajectory-json")), trace);
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+  await click('[data-trace-view="cards"]');
+  const mobileWidth = await evaluate(`(() => {
+    const panel = document.getElementById("trajectory");
+    return { viewport: document.documentElement.clientWidth, right: panel.getBoundingClientRect().right,
+      content: panel.scrollWidth, panel: panel.clientWidth };
+  })()`);
+  assert.ok(mobileWidth.right <= mobileWidth.viewport && mobileWidth.content <= mobileWidth.panel,
+    JSON.stringify(mobileWidth));
+  await call("Emulation.clearDeviceMetricsOverride");
 }
 
 try {
@@ -238,6 +328,7 @@ try {
     await click('[data-view="history"]');
   }
   assert.deepEqual(await digests(), before);
+  await verifyTrajectoryStates(restarted.url);
   const result = { sync_run_id: syncRun, async_run_id: asyncRun, shopping_run_ids: [syncRun, asyncRun],
     sync_cases: 6, async_cases: 6, async_attempts: 12, restart_reopened_both: true, sha256_unchanged: true };
   await writeFile(join(output, "summary.json"), JSON.stringify(result, null, 2) + "\n");

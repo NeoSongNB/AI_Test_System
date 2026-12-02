@@ -16,7 +16,7 @@ python examples/seven_dimensions/server.py
 
 1. 在「测试集管理」创建 Case，填写输入或多轮 turns、expected 和 checks。创建测试集时引用 Case ID，也可以导入含内嵌 Case 的测试集 JSON。
 2. 在「开始评测」选择执行模式。外部 Agent HTTP 模式使用「Agent 管理」注册的 Agent 与配置版本，可选择测试集版本、重复次数和 Judge。Fixture 可按 Case 提交模板，执行记录模式按 Case 和 repeat_index 提交每次实际记录。
-3. 在运行详情查看单次或重复执行、七维统计、规则与裁判判定、证据引用。报告可下载 JSON 或独立打开 HTML。
+3. 在运行详情查看单次或重复执行、七维统计、规则与裁判判定、证据引用。在单题的「执行轨迹」切换卡片和 JSON 视图。报告可下载 JSON 或独立打开 HTML。
 4. 从历史选择两次运行比较。重新评分会复用已保存的执行记录，并生成独立的新报告。
 
 Judge 默认关闭。启用后，默认裁判为火山方舟的 doubao-seed-2-1-lite-260915。将凭据写入本机 .env 的 PROJECT_B_JUDGE_API_KEY。文本检查传入文本证据，图片检查通过 image_refs 指定执行记录中的图片证据。Judge 超时或证据无效时保留 unknown。
@@ -48,13 +48,9 @@ python tests/test_phase1.py --demo reports/phase1-demo
 
 [后端架构与工作流](docs/backend-architecture.md) · [API 契约](docs/api-contract.md) · [核心数据结构](docs/data-model.md) · [第一阶段验收记录](docs/phase1-verification.md) · [第二阶段 Spec](docs/phase2-spec.md) · [第二阶段验收记录](docs/phase2-verification.md)
 
-## 后续开发计划
+## 执行轨迹详情
 
-### 执行轨迹详情
-
-**排期**　第二阶段 HTTP Agent 改造完成后实施。
-
-- 在评测结果的单题详情中按执行次数查看轨迹。参考 Youtu-Agent 的交互，提供可切换的卡片视图和 JSON 视图。
+- 在评测结果的单题详情中按执行次数查看轨迹，默认显示卡片视图。
 - 卡片按实际步骤顺序排列，记录有阶段或角色字段时据此分组。支持逐条展开和组内全部展开，查看对话、工具名称、调用参数及返回结果。
 - 两种视图读取同一份已保存的执行轨迹。历史记录按现有字段展示，并区分「未采集轨迹」和「已采集，零条事件」。
 

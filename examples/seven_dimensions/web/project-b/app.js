@@ -311,6 +311,99 @@ function resolveReference(row, reference) {
 
 const attemptLabel = (attempt, index) => `第 ${(attempt.repeat_index ?? index) + 1} 次`;
 
+const traceRoles = { user: "用户", assistant: "助手", system: "系统", tool: "工具" };
+const traceTypes = {
+  tool_call: "工具调用", tool_result: "工具返回", message: "消息", node: "节点",
+  retrieval: "检索", retry: "重试", permission: "权限检查", rule_applied: "应用规则", artifact: "产物",
+};
+const traceFields = {
+  content: "内容", message: "消息", input: "输入", output: "输出", tool: "工具", tool_name: "工具",
+  name: "名称", args: "调用参数", arguments: "调用参数", parameters: "调用参数",
+  result: "返回结果", status: "状态", error: "错误",
+};
+const traceText = (...values) => values.find((value) => typeof value === "string" && value.trim())?.trim();
+const traceLabel = (dictionary, value) => Object.hasOwn(dictionary, value) ? dictionary[value] : value;
+const traceRole = (event) => traceText(event.role, event.data?.role, event.data?.message?.role);
+
+function renderTrajectory(attempts) {
+  return `<section class="trajectory" id="trajectory" aria-labelledby="trajectory-title">
+    <div class="trajectory-header">
+      <h3 id="trajectory-title">执行轨迹</h3>
+      <div class="trajectory-controls">
+        <label class="trajectory-attempt"${attempts.length === 1 ? " hidden" : ""}>执行次数
+          <select id="trajectory-attempt">${attempts.map((attempt, index) =>
+            `<option value="${index}">${attemptLabel(attempt, index)}</option>`).join("")}</select>
+        </label>
+        <div class="trajectory-views" role="group" aria-label="轨迹视图">
+          <button type="button" data-trace-view="cards" aria-pressed="true" aria-controls="trajectory-cards">卡片视图</button>
+          <button type="button" data-trace-view="json" aria-pressed="false" aria-controls="trajectory-json">JSON 视图</button>
+        </div>
+      </div>
+    </div>
+    <p class="trajectory-empty" id="trajectory-empty" role="status" hidden></p>
+    <div class="trajectory-cards" id="trajectory-cards" hidden></div>
+    <pre class="json-display trajectory-json" id="trajectory-json" tabindex="0" aria-label="轨迹 JSON" hidden></pre>
+  </section>`;
+}
+
+function selectedTrace() {
+  const attempts = state.detail?.attempts ?? [state.detail];
+  const attempt = attempts[Number($("trajectory-attempt").value)];
+  if (attempt?.observation?.trace === false || !Array.isArray(attempt?.trace)) return null;
+  return attempt.trace.length || attempt.observation?.trace === true ? attempt.trace : null;
+}
+
+function trajectoryCards(trace) {
+  const groups = [];
+  trace.forEach((event, index) => {
+    const role = traceRole(event);
+    const groupTitle = traceText(event.stage, event.phase, event.data?.stage, event.data?.phase,
+      event.agent, event.data?.agent) ?? (role ? traceLabel(traceRoles, role) : "执行事件");
+    if (groups.at(-1)?.title !== groupTitle) groups.push({ title: groupTitle, cards: [] });
+    const title = role ? traceLabel(traceRoles, role) : traceLabel(traceTypes, event.type);
+    const name = traceText(event.data?.tool, event.data?.tool_name, event.data?.name);
+    groups.at(-1).cards.push(`<details class="trajectory-event" data-trace-index="${index}">
+      <summary><span class="trajectory-chevron" aria-hidden="true">›</span>
+        <span class="trajectory-sequence">#${e(event.seq ?? index)}</span>
+        <strong>${e(title)}</strong>${name ? `<code>${e(name)}</code>` : ""}
+      </summary>
+      <div class="trajectory-event-body"></div>
+    </details>`);
+  });
+  return groups.map(({ title, cards }, index) => {
+    const id = `trajectory-group-${index}`;
+    return `<section class="trajectory-group">
+      <div class="trajectory-group-heading">
+        <h4><button type="button" class="trajectory-group-toggle" data-trace-action="group"
+          aria-controls="${id}" aria-expanded="true"><span class="trajectory-chevron" aria-hidden="true">›</span>
+          ${e(title)} <span class="trajectory-count">${cards.length} 条</span></button></h4>
+        <button type="button" class="text-button trajectory-expand" data-trace-action="expand" aria-controls="${id}">
+          <span class="trajectory-expand-label">全部展开</span><span class="trajectory-collapse-label">全部收起</span>
+        </button>
+      </div>
+      <div class="trajectory-events" id="${id}">${cards.join("")}</div>
+    </section>`;
+  }).join("");
+}
+
+function showTrajectoryView(trace = selectedTrace()) {
+  const json = $("trajectory").querySelector('[data-trace-view="json"]').getAttribute("aria-pressed") === "true";
+  const empty = $("trajectory-empty");
+  empty.hidden = Boolean(trace?.length);
+  empty.textContent = trace === null ? "本次执行未采集轨迹。" : "已采集轨迹，共 0 条事件。";
+  $("trajectory-cards").hidden = json || !trace?.length;
+  const output = $("trajectory-json");
+  output.hidden = !json || trace === null;
+  if (!output.hidden && !output.textContent) output.textContent = JSON.stringify(trace, null, 2);
+}
+
+function updateTrajectoryAttempt() {
+  const trace = selectedTrace();
+  $("trajectory-cards").innerHTML = trace?.length ? trajectoryCards(trace) : "";
+  $("trajectory-json").textContent = "";
+  showTrajectoryView(trace);
+}
+
 function renderCheck(check, attempt, index, evaluated) {
   const refs = (check.evidence_refs ?? []).map((ref) => `
     <details class="payload-details evidence-ref" data-attempt="${index}" data-ref="${e(ref)}">
@@ -381,10 +474,51 @@ function renderEvidence() {
   $("evidence-content").innerHTML = `<div class="table-scroll" role="region" aria-labelledby="evidence-title" tabindex="0">
     <table class="dimension-table${wideTable}" style="--attempt-count: ${attempts.length}">
     <thead><tr><th scope="col">维度与检查标准</th>${headers}</tr></thead>
-    <tbody>${rows}</tbody></table></div>${records}`;
+    <tbody>${rows}</tbody></table></div>${evaluated ? renderTrajectory(attempts) : ""}${records}`;
+  if (evaluated) updateTrajectoryAttempt();
 }
 
+$("evidence-content").addEventListener("change", ({ target }) => {
+  if (target.id === "trajectory-attempt") updateTrajectoryAttempt();
+});
+
+$("evidence-content").addEventListener("click", ({ target }) => {
+  const button = target.closest("button[data-trace-view], button[data-trace-action]");
+  if (!button) return;
+  if (button.dataset.traceView) {
+    for (const option of button.parentElement.querySelectorAll("button")) {
+      option.setAttribute("aria-pressed", String(option === button));
+    }
+    showTrajectoryView();
+    return;
+  }
+  const events = $(button.getAttribute("aria-controls"));
+  if (button.dataset.traceAction === "group") {
+    events.hidden = !events.hidden;
+    button.setAttribute("aria-expanded", String(!events.hidden));
+    events.parentElement.querySelector(".trajectory-expand").hidden = events.hidden;
+  } else {
+    const cards = Array.from(events.querySelectorAll("details"));
+    const open = cards.some((card) => !card.open);
+    for (const card of cards) card.open = open;
+  }
+});
+
 $("evidence-content").addEventListener("toggle", ({ target }) => {
+  if (target.open && target.isConnected && target.matches(".trajectory-event")) {
+    const body = target.querySelector(".trajectory-event-body");
+    if (body.childElementCount) return;
+    const event = selectedTrace()?.[Number(target.dataset.traceIndex)];
+    if (!event) return;
+    const entries = Object.entries(event.data ?? {});
+    body.innerHTML = `<p class="trajectory-event-meta"><code>${e(event.type)}</code>
+      ${event.id ? `<code>${e(event.id)}</code>` : ""}</p>
+      ${entries.map(([key, value]) => `<div class="trajectory-field">
+        <strong>${e(traceLabel(traceFields, key))}</strong>
+        <pre class="json-display">${e(typeof value === "string" ? value : JSON.stringify(value, null, 2))}</pre>
+      </div>`).join("")}`;
+    return;
+  }
   if (!target.open || !target.matches(".evidence-ref, .record-detail")) return;
   const attempt = state.detail?.attempts?.[Number(target.dataset.attempt)] ?? state.detail;
   if (target.matches(".evidence-ref")) {
