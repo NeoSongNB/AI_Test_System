@@ -17,7 +17,7 @@ Case 含 case_id、case_version、title、description、input、turns、expected
 | contains / not_contains | 字符串子串、数组成员或对象键 |
 | lte / gte | 有限数字，布尔值不参与数值比较 |
 | length_equals | 字符串或数组的长度，目标为非负整数 |
-| judge | criterion 提供评分指令，source 指向已观测证据 |
+| judge | criterion 提供评分指令，source 指向已观测证据。图片检查可通过 image_refs 指定 1 至 4 条图片路径 |
 
 source 根字段可为 execution、turns、output、trace、metrics、artifacts、observation、error。接受 output.items[0].label、$.output["含点.键"]、turn:1.output.answer 等路径。expected_ref 相对于 Case 的 expected，如 expected.required_points 或 required_points。路径定位单个值。
 
@@ -46,6 +46,8 @@ API 分别保存原始输入、规范化记录和评测结果。input 最大 64 
 ## CheckResult、JudgeResult 和 Report
 
 检查结果含 check_id、dimension、required、criterion、status、reason、evidence_refs。Case 结果通过 rule_results 和 judge_results 分开保存两类结果，同时提供 checks 兼容列表。声明式 Judge 使用 check_id、status、score（0–1 或 unknown 时 null）、reason、evidence_refs 的结构化响应，引用必须在请求所列候选中。旧语义检查仍支持验证原文引句。
+
+图片 Judge 示例中的 source 可设为 output，image_refs 可设为 ["artifacts[0].ref"]。指定路径必须连接到实际执行记录中的图片。支持可从外部访问的 HTTPS 图片 URL，以及记录大小限制内的 PNG、JPEG 或 WebP Base64 data URL。方舟 Responses API 按声明顺序接收 input_image。缺少任一所需图片时，该检查直接记为 unknown。视觉检查的 pass 或 fail 须引用至少一张已传入的图片。
 
 Judge usage 单独保存 model、tokens、input_tokens、output_tokens、elapsed_ms、cost 和 currency。按显式配置的输入、输出单价估算成本。缺少用量或单价时 cost 为 null。裁判错误保留原因，确定性检查由自己的证据判定。
 

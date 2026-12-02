@@ -83,8 +83,11 @@ def normalize_artifacts(artifacts):
     if not isinstance(artifacts, list) or len(artifacts) > 100:
         raise invalid("artifacts 须为最多 100 个产物的数组。")
     for item in artifacts:
-        if not isinstance(item, dict) or not all(text(item.get(key)) for key in ("id", "kind", "ref", "version")):
+        if not isinstance(item, dict) or not all(text(item.get(key)) for key in ("id", "kind", "version")):
             raise invalid("产物须包含 id、kind、ref 和 version。")
+        ref = item.get("ref")
+        if not isinstance(ref, str) or not ref.strip() or len(ref) > 4096:
+            raise invalid("产物 ref 须为不超过 4096 字符的非空文本。")
         if "readable" in item and type(item["readable"]) is not bool:
             raise invalid("产物 readable 须为布尔值。")
     return json_value(artifacts, 128 * 1024, "artifacts")

@@ -39,6 +39,8 @@
 
 judge_profile 为 off（默认）或 llm。只在存在适用语义检查且观察到所需输出时调用配置的裁判。judge_model 仅在启用时可选，用于覆盖配置的模型名。评分配置在接单时固定。repeat_count 为 1–10，提交数据最大 768 KiB，单次任务最多 200 次执行。
 
+默认模型及协议为火山方舟 doubao-seed-2-1-lite-260915 和 Responses API，模型密钥从 PROJECT_B_JUDGE_API_KEY 读取，官方方舟端点也可使用本机 ARK_API_KEY。使用 PROJECT_B_JUDGE_API、PROJECT_B_JUDGE_BASE_URL 和 PROJECT_B_JUDGE_MODEL 可显式配置其他兼容裁判端点。请求以非流式发送，关闭方舟响应存储，根据 Judge 检查发送文本和声明的图片证据。兼容协议值为 responses 和 chat_completions。
+
 运行和重评分返回 HTTP 202 及 run_id、status_url。状态为 queued、running、completed 或 failed。为兼容已有客户端，total_cases 与 finished_cases 统计执行次数。报告中的 summary.total_cases 统计不同 Case，summary.total_attempts 统计执行次数。
 
 scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rubric 或 guard_for。重评分新建独立运行，原始执行记录和原评测结果均可按原 Run ID 查询。标准执行比较与共享记录的评分比较分别使用 scope=execution 和 scope=scoring。

@@ -64,7 +64,7 @@ def fixture_records():
 
 
 @contextmanager
-def judge_fixture(*, response_override=None):
+def judge_fixture(*, response_override=None, api="chat_completions"):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -73,13 +73,24 @@ def judge_fixture(*, response_override=None):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            message = json.loads(body["messages"][-1]["content"])
-            calls.append((self.path, body["model"], message))
+            if api == "responses":
+                message = json.loads(body["input"][0]["content"][0]["text"])
+                calls.append((self.path, body, message))
+            else:
+                message = json.loads(body["messages"][-1]["content"])
+                calls.append((self.path, body["model"], message))
             reply = {"check_id": message["check_id"], "status": "pass", "score": 0.92,
-                     "reason": "Fixture 依据第二轮回答评分。", "evidence_refs": [message["allowed_refs"][0]]}
+                     "reason": "Fixture 依据第二轮回答评分。", "evidence_refs": [message.get("image_refs", message["allowed_refs"])[0]]}
             content = json.dumps(reply, ensure_ascii=False) if response_override is None else response_override
-            raw = json.dumps({"choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-                              "usage": {"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}}).encode()
+            if api == "responses":
+                response = {"status": "completed", "output": [
+                    {"type": "reasoning", "summary": []},
+                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": content}]},
+                ], "usage": {"input_tokens": 200, "output_tokens": 50, "total_tokens": 250}}
+            else:
+                response = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}}
+            raw = json.dumps(response).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -90,7 +101,7 @@ def judge_fixture(*, response_override=None):
     worker.start()
     try:
         env = {"PROJECT_B_JUDGE_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
-               "PROJECT_B_JUDGE_MODEL": "fixture-judge", "PROJECT_B_JUDGE_API_KEY": "fixture-judge-key",
+               "PROJECT_B_JUDGE_API": api, "PROJECT_B_JUDGE_MODEL": "fixture-judge", "PROJECT_B_JUDGE_API_KEY": "fixture-judge-key",
                "PROJECT_B_JUDGE_INPUT_PER_MILLION": "2", "PROJECT_B_JUDGE_OUTPUT_PER_MILLION": "4",
                "PROJECT_B_JUDGE_CURRENCY": "CNY"}
         with patch.dict(os.environ, env, clear=True):

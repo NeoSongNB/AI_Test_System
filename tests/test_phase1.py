@@ -3,6 +3,7 @@
 import argparse
 import copy
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -291,6 +292,67 @@ class Phase1Tests(unittest.TestCase):
                 self.assertEqual(opener.return_value.open.call_count, 2)
                 self.assertEqual(by_case(report["cases"], "multi")["judge_results"][0]["status"], "unknown")
                 self.assertEqual(by_case(report["cases"], "multi")["rule_results"][0]["status"], "pass")
+
+    def test_default_judge_uses_doubao_only_and_scopes_ark_credentials(self):
+        from project_b.judge import ARK_BASE_URL, DEFAULT_MODEL, Judge
+
+        with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "unused-test-key"}, clear=True):
+            self.assertIsNone(Judge.from_env())
+        with patch.dict(os.environ, {"ARK_API_KEY": "dummy-ark-key"}, clear=True):
+            judge = Judge.from_env()
+            self.assertEqual((judge.url, judge.model, judge.api), (ARK_BASE_URL + "/responses", DEFAULT_MODEL, "responses"))
+            self.assertNotIn(judge.key, repr(judge))
+            with patch.dict(os.environ, {"PROJECT_B_JUDGE_BASE_URL": "https://example.test/v1"}):
+                self.assertIsNone(Judge.from_env())
+
+    def test_doubao_responses_image_check_consumes_only_declared_evidence(self):
+        suite = {"suite_id": "image-fixture", "name": "Fixture image", "cases": [
+            {"case_id": "picture", "title": "Image evidence", "input": "Describe the expected image.",
+             "checks": [check("visually-matches", "result", "judge", "output",
+                              criterion="Confirm the image matches the requested subject.",
+                              image_refs=["artifacts[0].ref", "output.preview"])]},
+        ]}
+        uri = "https://images.example.test/fixture.png"
+        preview = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
+                   "AAAAC0lEQVR42mP8/x8AAwMCAO+aef0AAAAASUVORK5CYII=")
+        record = {"case_id": "picture", "output": {"caption": "Candidate", "preview": preview},
+                  "artifacts": [{"id": "a1", "kind": "image", "ref": uri, "version": "1"},
+                                {"id": "a2", "kind": "image", "ref": "https://images.example.test/unused.png",
+                                 "version": "1"}]}
+        with server(self.data) as port, judge_fixture(api="responses") as calls:
+            api(port, "POST", "/suites", suite, expected=201)
+            params = {"suite_id": "image-fixture", "suite_version": "1", "judge_profile": "llm",
+                      "records": [record], "judge_model": "doubao-seed-2-1-lite-260915"}
+            report = run_report(port, params, "image")
+            path, payload, data = calls[0]
+            result = report["cases"][0]["judge_results"][0]
+            self.assertEqual(path, "/v1/responses")
+            self.assertEqual(payload["model"], params["judge_model"])
+            self.assertIs(payload["stream"], False)
+            self.assertIs(payload["store"], False)
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["thinking"], {"type": "disabled"})
+            self.assertEqual(payload["text"]["format"], {"type": "json_object"})
+            self.assertEqual(payload["input"][0]["content"][1:], [
+                {"type": "input_image", "image_url": uri}, {"type": "input_image", "image_url": preview}])
+            self.assertEqual(data["answer"]["preview"], {"image_ref": "output.preview"})
+            self.assertEqual(result["score"], 0.92)
+            self.assertEqual(result["evidence_refs"], ["artifacts[0].ref"])
+            self.assertEqual(report["judge_config"]["api"], "responses")
+            self.assertEqual(report["summary"]["judge"]["tokens"]["total"], 250)
+
+            for index, unusable in enumerate(([], [{**record["artifacts"][0], "ref": "https://127.0.0.1/image.png"}],
+                                              [{**record["artifacts"][0], "ref": "C:/images/fixture.png"}])):
+                missing = {**record, "artifacts": unusable}
+                unchecked = run_report(port, {**params, "records": [missing]}, f"image-unavailable-{index}")
+                self.assertEqual(unchecked["cases"][0]["judge_results"][0]["status"], "unknown")
+            self.assertEqual(len(calls), 1)
+
+        verdict = json.dumps({"check_id": "visually-matches", "status": "pass", "score": 0.8,
+                              "reason": "Caption only", "evidence_refs": ["output"]})
+        with server(self.data) as port, judge_fixture(api="responses", response_override=verdict):
+            unsubstantiated = run_report(port, params, "invalid-vision-ref")
+            self.assertEqual(unsubstantiated["cases"][0]["judge_results"][0]["status"], "unknown")
 
     def test_per_case_evaluator_exception_continues(self):
         from project_b import service

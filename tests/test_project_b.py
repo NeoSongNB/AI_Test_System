@@ -363,8 +363,8 @@ class ProjectBTests(unittest.TestCase):
         thread = threading.Thread(target=judge.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         config = {
-            "DASHSCOPE_BASE_URL": f"http://127.0.0.1:{judge.server_port}/v1",
-            "DASHSCOPE_API_KEY": test_key,
+            "PROJECT_B_JUDGE_BASE_URL": f"http://127.0.0.1:{judge.server_port}/v1",
+            "PROJECT_B_JUDGE_API_KEY": test_key,
         }
 
         def response(quote):
@@ -390,7 +390,6 @@ class ProjectBTests(unittest.TestCase):
                 self.assertEqual(len(received), 4)
                 self.assertEqual(path, "/v1/chat/completions")
                 self.assertEqual(auth, f"Bearer {test_key}")
-                self.assertFalse(body["enable_thinking"])
                 self.assertEqual(body["response_format"], {"type": "json_object"})
                 self.assertEqual(json.loads(body["messages"][1]["content"]),
                                  {"question": "input", "rubric": "rule", "answer": "observed"})

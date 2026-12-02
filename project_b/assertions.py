@@ -83,7 +83,7 @@ def observed_value(record, path):
 
 def normalize_assertion(spec, expected, dimensions, valid_id):
     required = {"check_id", "dimension", "type", "source", "required"}
-    optional = {"expected", "expected_ref", "criterion", "applicable"}
+    optional = {"expected", "expected_ref", "criterion", "applicable", "image_refs"}
     if required - spec.keys() or spec.keys() - required - optional:
         raise invalid("断言缺少必要字段或包含未知字段。")
     if not valid_id(spec["check_id"]) or spec["dimension"] not in dimensions or type(spec["required"]) is not bool:
@@ -94,6 +94,14 @@ def normalize_assertion(spec, expected, dimensions, valid_id):
     parts = path_parts(spec["source"])
     if not parts or parts[0] not in RECORD_ROOTS:
         raise invalid("source 须引用执行记录的公开证据字段。")
+    if "image_refs" in spec:
+        refs = spec["image_refs"]
+        if kind != "judge" or not isinstance(refs, list) or not 1 <= len(refs) <= 4:
+            raise invalid("只有 Judge 可配置 1 至 4 张图片的证据路径。")
+        images = [tuple(path_parts(ref)) for ref in refs]
+        if (any(not path or path[0] not in {"output", "turns", "artifacts"} for path in images)
+                or len(set(images)) != len(images)):
+            raise invalid("图片路径须互不重复，并引用执行输出、轮次或产物。")
     supplied = "expected" in spec
     reference = "expected_ref" in spec
     if supplied and reference or (not supplied and not reference and kind not in {"exists", "judge"}):

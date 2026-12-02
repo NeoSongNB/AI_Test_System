@@ -19,7 +19,7 @@ python examples/seven_dimensions/server.py
 3. 在运行详情查看单次或重复执行、七维统计、规则与裁判判定、证据引用。报告可下载 JSON 或独立打开 HTML。
 4. 从历史选择两次运行比较。重新评分会复用已保存的执行记录，并生成独立的新报告。
 
-Judge 默认关闭。启用前使用 .env.example 配置独立模型端点、本地凭据和可选单价。Judge 超时或证据无效时保留 unknown。
+Judge 默认关闭。启用后，默认裁判为火山方舟的 doubao-seed-2-1-lite-260915。将凭据写入本机 .env 的 PROJECT_B_JUDGE_API_KEY。文本检查传入文本证据，图片检查通过 image_refs 指定执行记录中的图片证据。Judge 超时或证据无效时保留 unknown。
 
 ## 验证和演示
 
