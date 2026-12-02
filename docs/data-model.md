@@ -1,4 +1,4 @@
-# 第一阶段核心数据结构
+# 项目 B 核心数据结构
 
 ## Suite 与 Case
 
@@ -19,9 +19,15 @@ Case 含 case_id、case_version、title、description、input、turns、expected
 | length_equals | 字符串或数组的长度，目标为非负整数 |
 | judge | criterion 提供评分指令，source 指向已观测证据。图片检查可通过 image_refs 指定 1 至 4 条图片路径 |
 
-source 根字段可为 execution、turns、output、trace、metrics、artifacts、observation、error。接受 output.items[0].label、$.output["含点.键"]、turn:1.output.answer 等路径。expected_ref 相对于 Case 的 expected，如 expected.required_points 或 required_points。路径定位单个值。
+source 根字段可为 execution、turns、output、trace、metrics、artifacts、business_state、observation、error。接受 output.items[0].label、$.output["含点.键"]、turn:1.output.answer 等路径。expected_ref 相对于 Case 的 expected，如 expected.required_points 或 required_points。路径定位单个值。
 
 维度为 result、retrieval、evidence、process、reliability、efficiency、security。状态优先级为 fail、unknown、pass、na。缺少观测或证据时返回 unknown。未测试维度为 na。通过率为 pass / (pass + fail)，覆盖率为 (pass + fail) / (pass + fail + unknown)，分母为零时返回 null。报告分别计算 Case 与检查项指标。重复运行的 Case 汇总采用同样的优先级，另列每次执行、耗时和裁判评分波动。
+
+## AgentConfig、ExecutionResult
+
+AgentConfig 按 agent_id 和 config_version 持久化。adapter_type 为 sync_http 或 async_http。request 保存相对路径、静态字段、公开输入映射和会话字段。response 保存格式、输出与证据路径。async 保存任务 ID、状态映射、轮询间隔、GET 重试次数以及可选结果接口。auth 只保存鉴权类型、环境变量引用及可选请求头名。Run 快照省略 secret_ref。
+
+Adapter 的 ExecutionResult 保存映射后的原始 JSON 输出、可选 answer、Trace、Metrics、Artifacts、Business State 和错误。Runner 将它转换为统一 ExecutionRecord。多轮保留每轮输入及输出，记录最终一轮业务快照和产物。多轮 Trace 与指标按已观测范围汇总，完整指标缺失时为 null。
 
 ## ExecutionRecord
 
@@ -30,16 +36,19 @@ source 根字段可为 execution、turns、output、trace、metrics、artifacts�
 | record_version | 当前为字符串 1 |
 | run_id、case_id、case_version、repeat_index | 本地运行、用例快照及零基执行索引 |
 | source_task_id、input_ref、environment_id | 来源任务、用例输入引用和环境标识。相同运行的环境相同，每次执行的来源任务独立 |
-| source、data_kind | 数据接收方式与数据标记，Fixture 记录明确标为 fixture |
-| execution | completed 或 failed、带时区的可选开始与结束时间、elapsed_ms、error。失败须含错误 code/message |
+| source、data_kind | 数据接收方式与数据标记，Fixture 标为 fixture，外部 HTTP 标为 external_http |
+| execution | completed 或 failed、带时区的可选开始与结束时间、elapsed_ms、error。HTTP 运行额外记录 http_status、http_elapsed_ms 与 external_status |
 | turns | 与 Case 输入一致的顺序数据，各轮含 turn_index、input、output，可选 elapsed_ms |
 | output | 任意合法 JSON，包括数组、字符串、标量和 null |
 | trace | 事件数组，各项含唯一 id、递增 seq、type 和 JSON 对象 data |
 | metrics | agent_elapsed_ms、agent_tokens、agent_cost，未知为 null，可保留其他 JSON 指标 |
 | artifacts | 产物含 id、kind、ref、version，可选 readable |
-| observation | input_output、trace、token_usage、business_state、cost 的观测标记 |
+| business_state | 实际可用的业务状态快照，可供断言读取。未提供时标记未观测 |
+| observation | input_output、trace、token_usage、business_state、cost，以及 HTTP 产物即 artifacts 的观测标记 |
 
-trace=[] 且 observation.trace=true 表示观测到零个事件，false 表示没有观测能力。没有 Trace 时依赖它的检查返回 unknown 或显式 na。Fixture 模板可由运行器复制为独立记录。导入模式支持 data_kind=fixture 标记模拟输入。对多轮导入，完成且可观测的记录需包含每轮，失败可保留已完成的前缀。
+trace=[] 且 observation.trace=true 表示观测到零个事件，false 表示本次运行缺少有效的 Trace。没有 Trace 时依赖它的检查返回 unknown 或显式 na。Fixture 模板可由运行器复制为独立记录。导入模式支持 data_kind=fixture 标记模拟输入。对多轮导入，完成且可观测的记录需包含每轮，失败可保留已完成的前缀。
+
+HTTP 记录另含实际 Case input、本次 session_id、分轮 HTTP 状态与任务 ID，以及无效或缺失映射证据的 evidence_issues。http_elapsed_ms 统计 HTTP 请求时间，elapsed_ms 包含轮询等待在内的整体执行时间。agent_elapsed_ms 仅使用 Agent 自报数值。
 
 API 分别保存原始输入、规范化记录和评测结果。input 最大 64 KiB，单轮输出与最终输出最大 128 KiB，单记录 Trace 最大 256 KiB 且最多 500 个事件，单记录 turns 最大 384 KiB。请求与运行总量另外受 API 限制。
 

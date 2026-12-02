@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
+from .agent_registry import AgentRegistry, agent_snapshot, credential
 from .catalog import Catalog, suite_definition
 from .checks import DIMENSIONS, EVALUATOR_VERSION, check_definitions, evaluate, evidence
 from .data import identifier, normalize_suite, suite_metadata, text
@@ -15,6 +16,7 @@ from .records import prepare_records
 from .judge import Judge
 from .regression import compare, compare_runs
 from .reports import build_report, render_report
+from .runner import MODE as EXTERNAL_MODE, execute_case, execution_plan
 from .store import ApiError, atomic_write, conflict, create_run, invalid, is_run_id, lock_directory, missing, now
 from .store import read_json, recover_runs, run_dir, write_json
 
@@ -23,7 +25,7 @@ LOGGER = logging.getLogger(__name__)
 RUN_STATES = ("queued", "running", "completed", "failed")
 RULE_STATES = ("candidate", "active", "archived")
 RECORD_MODE = "records"
-RUN_MODES = (RECORD_MODE, "fixture", "rescore", "live", "offline", "mock")
+RUN_MODES = (RECORD_MODE, "fixture", EXTERNAL_MODE, "rescore", "live", "offline", "mock")
 
 
 def fields(payload, required, optional=()):
@@ -71,6 +73,7 @@ class Backend:
         self.runs.mkdir(exist_ok=True)
         self.rules.mkdir(exist_ok=True)
         self.catalog = Catalog(root)
+        self.agents = AgentRegistry(root)
         self.suites = self.catalog.suites
         for workflow in self.workflows:
             self.ensure_rule_set(workflow)
@@ -174,6 +177,23 @@ class Backend:
         return paginate([{key: version[key] for key in fields} for version in versions
                          if status is None or version["status"] == status], offset, limit)
 
+    def save_agent(self, payload, key, identity=None):
+        with self.lock:
+            self.ensure_open()
+            return self.agents.save(payload, identity, key, fingerprint([identity, payload]))
+
+    def start_external(self, payload, key, digest):
+        fields(payload, ("mode", "agent_id", "agent_config_version", "suite_id", "suite_version"),
+               ("repeat_count", "judge_profile", "judge_model"))
+        config = self.agents.config(payload["agent_id"], payload["agent_config_version"])
+        suite = self.suite(payload["suite_id"], payload["suite_version"])
+        repeat = payload.get("repeat_count", 1)
+        plan = execution_plan(suite, config, repeat)
+        secret = credential(config["auth"])
+        judge = self.configure_judge(suite, payload)
+        return self.begin(payload, key, digest, suite, plan, [], judge, EXTERNAL_MODE, repeat,
+                          None, agent=(config, secret))
+
     def start(self, payload, key):
         digest = fingerprint(payload)
         with self.lock:
@@ -181,11 +201,14 @@ class Backend:
             if key in self.receipts:
                 return replay(self.receipts[key], digest)
 
+            if isinstance(payload, dict) and payload.get("mode") == EXTERNAL_MODE:
+                return self.start_external(payload, key, digest)
+
             fields(payload, ("suite_id", "suite_version"),
                    ("mode", "rule_version_id", "records", "fixtures", "repeat_count", "judge_profile", "judge_model"))
             mode = payload.get("mode", RECORD_MODE)
             if mode not in (RECORD_MODE, "fixture"):
-                raise invalid("新建运行的 mode 须为 records 或 fixture。")
+                raise invalid("新建运行的 mode 须为 records、fixture 或 external_http。")
             source_key = "fixtures" if mode == "fixture" else "records"
             if source_key not in payload or ("records" in payload and "fixtures" in payload):
                 raise invalid("执行数据字段须与 mode 对应。")
@@ -217,7 +240,8 @@ class Backend:
             raise ApiError(503, "JUDGE_NOT_CONFIGURED", "请先配置 LLM 裁判端点和密钥。")
         return judge
 
-    def begin(self, payload, key, digest, suite, records, raw, judge, mode, repeat, rule_version_id, source=None):
+    def begin(self, payload, key, digest, suite, records, raw, judge, mode, repeat, rule_version_id,
+              *, source=None, agent=None):
         run_id = uuid4().hex
         records = [{**row, "run_id": run_id} for row in records]
         receipt = {"digest": digest, "status": 202,
@@ -240,19 +264,24 @@ class Backend:
             "finished_cases": 0, "total_cases": len(records), "current_case_id": None, "current_repeat_index": None,
             "created_at": now(), "started_at": None, "finished_at": None, "error": None, "report_url": None,
         }
+        if agent:
+            status.update(agent=agent_snapshot(agent[0]), total_suite_cases=len(case_versions),
+                          current_external_task_id=None)
+        elif source and source.get("agent"):
+            status.update(agent=source["agent"], total_suite_cases=len(case_versions))
         request = {"idempotency_key": key, "receipt": receipt,
                    "parameters": {field: payload[field] for field in payload if field not in ("records", "fixtures")}}
         if not self.slot.acquire(blocking=False):
             raise conflict("RUN_BUSY", "已有评测正在执行。", {"active_run_id": self.current_run})
         try:
-            directory = create_run(self.runs, run_id, request, records, status, suite=suite, raw=raw)
+            directory = create_run(self.runs, run_id, request, [] if agent else records, status, suite=suite, raw=raw)
         except Exception:
             self.slot.release()
             raise
         self.receipts[key] = receipt
         self.current_run = run_id
         try:
-            worker = threading.Thread(target=self.work, args=(directory, status, suite, records, judge), daemon=True)
+            worker = threading.Thread(target=self.work, args=(directory, status, suite, records, judge, agent), daemon=True)
             worker.start()
             self.worker = worker
         except RuntimeError:
@@ -276,7 +305,7 @@ class Backend:
             suite = read_json(suite_path) if suite_path.is_file() else self.suite(source["suite_id"], source["suite_version"])
             records = read_json(directory / "records.json")
             import_path = directory / "source-records.json"
-            raw = read_json(import_path) if import_path.is_file() else records
+            raw = read_json(import_path) if import_path.is_file() and source["mode"] != EXTERNAL_MODE else records
             repeat = source.get("repeat_count", 1)
             if not suite_path.is_file():
                 version_id = source.get("rule_version_id")
@@ -300,21 +329,41 @@ class Backend:
 
     @staticmethod
     def fail_run(path, status, code):
+        if status["mode"] == EXTERNAL_MODE:
+            status["current_external_task_id"] = None
         status.update(status="failed", current_case_id=None, current_repeat_index=None, finished_at=now(),
                       error={"code": code, "message": "评测未能完成。"}, report_url=None)
         write_json(path, status)
 
-    def work(self, directory, status, suite, records, judge):
+    def work(self, directory, status, suite, records, judge, agent):
         path = directory / "status.json"
         try:
             status.update(status="running", started_at=now())
-            rows = []
+            rows, collected_records, external_tasks = [], [], []
+            if agent:
+                (directory / "executions").mkdir()
             case_map = {case["case_id"]: case for case in suite["cases"]}
             for record in records:
                 case = case_map[record["case_id"]]
                 status.update(current_case_id=case["case_id"], current_repeat_index=record["repeat_index"])
+                if agent:
+                    status["current_external_task_id"] = None
                 with self.lock:
                     write_json(path, status)
+                filename = f"{case['case_id']}.{record['repeat_index']}.json"
+                if agent:
+                    def submitted(turn, identity):
+                        with self.lock:
+                            external_tasks.append({"case_id": case["case_id"], "repeat_index": record["repeat_index"],
+                                                   "turn_index": turn, "task_id": identity})
+                            write_json(directory / "external-tasks.json", external_tasks)
+                            status["current_external_task_id"] = identity
+                            write_json(path, status)
+
+                    record = execute_case(record, case, suite, *agent, submitted)
+                    with self.lock:
+                        write_json(directory / "executions" / filename, record)
+                    collected_records.append(record)
                 view = dict(record)
                 try:
                     callback = (lambda spec: judge.evaluate(case, view, spec)) if judge else {}
@@ -330,7 +379,6 @@ class Backend:
                                              for dim in DIMENSIONS},
                               "evaluation_error": {"code": "CASE_EVALUATION_FAILED", "message": reason}}
                 result.update(title=case["title"], input=case["input"], case_turns=case["turns"])
-                filename = f"{case['case_id']}.{record['repeat_index']}.json"
                 with self.lock:
                     write_json(directory / "cases" / filename, result)
                     rows.append(result)
@@ -338,6 +386,10 @@ class Backend:
                     write_json(path, status)
             final_status = {**status, "status": "completed", "current_case_id": None, "current_repeat_index": None,
                             "finished_at": now(), "report_url": f"/api/v1/runs/{status['run_id']}/report"}
+            if agent:
+                final_status["current_external_task_id"] = None
+                with self.lock:
+                    write_json(directory / "records.json", collected_records)
             report = build_report(final_status, rows)
             write_json(directory / "report.json", report)
             atomic_write(directory / "report.html", render_report(report))
@@ -396,6 +448,15 @@ class Backend:
         directory = run_dir(self.runs, run_id)
         raw = directory / "source-records.json"
         normalized = read_json(directory / "records.json")
+        status = read_json(directory / "status.json")
+        if status["mode"] == EXTERNAL_MODE:
+            if status["status"] != "completed" and not normalized:
+                paths = [directory / "executions" / f"{identity}.{index}.json"
+                         for identity in status["case_versions"] for index in range(status["repeat_count"])]
+                normalized = [read_json(path) for path in paths if path.is_file()]
+            tasks = directory / "external-tasks.json"
+            return {"run_id": run_id, "records": normalized, "source_records": normalized,
+                    "external_tasks": read_json(tasks) if tasks.is_file() else []}
         return {"run_id": run_id, "records": normalized, "source_records": read_json(raw) if raw.is_file() else normalized}
 
     def report(self, run_id, format="json"):

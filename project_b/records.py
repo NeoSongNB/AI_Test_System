@@ -50,7 +50,7 @@ def trace_data(event_type, data):
 RECORD_VERSION = "1"
 MAX_REPEATS = 10
 MAX_ATTEMPTS = 200
-OBSERVATION_KEYS = {"input_output", "trace", "token_usage", "business_state", "cost"}
+OBSERVATION_KEYS = {"input_output", "trace", "token_usage", "business_state", "cost", "artifacts"}
 EXECUTION_STATES = {"completed", "failed"}
 
 
@@ -159,20 +159,24 @@ def normalize_record(record, case, suite, rule_version, mode, index):
         if key in record and record[key] != value:
             raise invalid("记录的作用域、规则版本或输入引用与本次测试集不一致。")
     execution = normalize_execution(record)
+    external = mode == "external_http"
+    if external:
+        execution.update({key: record['execution'].get(key) for key in ('http_status', 'http_elapsed_ms', 'external_status')})
     json_value(record.get("output"), 128 * 1024, "output")
     trace = normalize_trace(record.get("trace", []))
     artifacts = normalize_artifacts(record.get("artifacts", []))
     metrics = record.get("metrics", {})
     if not isinstance(metrics, dict):
         raise invalid("metrics 须为对象。")
-    metrics = {**metrics, "agent_elapsed_ms": quantity(metrics.get("agent_elapsed_ms", execution["elapsed_ms"]), "agent_elapsed_ms"),
+    metrics = {**metrics, "agent_elapsed_ms": quantity(metrics.get("agent_elapsed_ms", None if external else execution["elapsed_ms"]), "agent_elapsed_ms"),
                "agent_tokens": quantity(metrics.get("agent_tokens"), "agent_tokens"),
                "agent_cost": quantity(metrics.get("agent_cost"), "agent_cost", integer=False)}
     json_value(metrics, 16 * 1024, "metrics")
-    if execution["elapsed_ms"] is None:
-        execution["elapsed_ms"] = metrics["agent_elapsed_ms"]
-    elif metrics["agent_elapsed_ms"] is not None and execution["elapsed_ms"] != metrics["agent_elapsed_ms"]:
-        raise invalid("execution.elapsed_ms 与 metrics.agent_elapsed_ms 不一致。")
+    if not external:
+        if execution["elapsed_ms"] is None:
+            execution["elapsed_ms"] = metrics["agent_elapsed_ms"]
+        elif metrics["agent_elapsed_ms"] is not None and execution["elapsed_ms"] != metrics["agent_elapsed_ms"]:
+            raise invalid("execution.elapsed_ms 与 metrics.agent_elapsed_ms 不一致。")
     observed = record.get("observation", {})
     if not isinstance(observed, dict) or observed.keys() - OBSERVATION_KEYS or any(type(value) is not bool for value in observed.values()):
         raise invalid("observation 须提供受支持的布尔标记。")
@@ -184,6 +188,13 @@ def normalize_record(record, case, suite, rule_version, mode, index):
         or metrics["agent_cost"] is not None and not observation["cost"]
     ):
         raise invalid("观测标记与已提供的证据冲突。")
+    business = {}
+    if external or "business_state" in record:
+        business["business_state"] = json_value(record.get("business_state"), 128 * 1024, "business_state")
+        if "business_state" not in observed:
+            observation["business_state"] = "business_state" in record
+    if external:
+        business["input"] = case["input"]
     turns = normalize_turns(record.get("turns", []), case, execution["status"] == "completed", observation["input_output"])
     task_id = record.get("source_task_id")
     if task_id is not None and not text(task_id):
@@ -195,8 +206,9 @@ def normalize_record(record, case, suite, rule_version, mode, index):
     if not text(environment):
         raise invalid("environment_id 须为有效文本。")
     kind = record.get("data_kind", "fixture" if mode == "fixture" else "submitted")
-    if kind not in ("fixture", "submitted") or (mode == "fixture" and kind != "fixture"):
-        raise invalid("data_kind 须为 fixture 或 submitted，并与模式兼容。")
+    allowed_kinds = (mode,) if mode in ("fixture", "external_http") else ("fixture", "submitted")
+    if kind not in allowed_kinds:
+        raise invalid("data_kind 与运行模式不兼容。")
     rule_events = [event["data"] for event in trace if event["type"] == "rule_applied"]
     if rule_version and rule_version["rules"] and (
         len(rule_events) != 1 or rule_events[0].get("version_id") != rule_version["id"]
@@ -209,7 +221,7 @@ def normalize_record(record, case, suite, rule_version, mode, index):
             "source_task_id": task_id, "environment_id": environment, "source": mode, "data_kind": kind,
             "output": record.get("output"), "turns": turns, "trace": trace,
             "metrics": metrics, "artifacts": artifacts, "error": execution["error"],
-            "execution": execution, "observation": observation}
+            "execution": execution, "observation": observation, **business}
 
 
 def prepare_records(suite, rule_version, inputs, mode, repeat_count):

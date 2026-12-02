@@ -1,0 +1,647 @@
+{
+  "suite_id": "shopping-project10",
+  "suite_version": "1",
+  "title": "购物加购评测（Project 10）",
+  "domain": "shopping",
+  "description": "复用 Project 10 的六条结构化加购用例。",
+  "cases": [
+    {
+      "case_id": "shopping_001",
+      "title": "正常加购",
+      "input": {
+        "user_id": "U001",
+        "message": "把第二款加入购物车，数量一个。",
+        "recommendations": [
+          "P101",
+          "P102"
+        ],
+        "selected_position": 2,
+        "quantity": 1,
+        "max_price_cents": 30000,
+        "request_id": "op_001"
+      },
+      "expected": {
+        "selected_product_id": "P102",
+        "response_status": "added",
+        "cart_after": {
+          "P102": 1
+        }
+      },
+      "checks": [
+        {
+          "check_id": "response_status",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.status",
+          "required": true,
+          "expected_ref": "response_status"
+        },
+        {
+          "check_id": "selected_product",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "cart_state",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "business_state.cart",
+          "required": true,
+          "expected_ref": "cart_after"
+        },
+        {
+          "check_id": "tool_sequence_length",
+          "dimension": "process",
+          "type": "length_equals",
+          "source": "trace",
+          "required": true,
+          "expected": 2
+        },
+        {
+          "check_id": "read_selected_product",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.args.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "read_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.tool",
+          "required": true,
+          "expected": "get_product"
+        },
+        {
+          "check_id": "write_stock",
+          "dimension": "process",
+          "type": "gte",
+          "source": "trace[0].data.result.stock",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "write_price",
+          "dimension": "process",
+          "type": "lte",
+          "source": "trace[0].data.result.price_cents",
+          "required": true,
+          "expected": 30000
+        },
+        {
+          "check_id": "write_quote_confirmed",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.result.ok",
+          "required": true,
+          "expected": true
+        },
+        {
+          "check_id": "write_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[1].data.tool",
+          "required": true,
+          "expected": "add_to_cart"
+        },
+        {
+          "check_id": "write_arguments",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[1].data.args",
+          "required": true,
+          "expected": {
+            "product_id": "P102",
+            "quantity": 1,
+            "request_id": "op_001"
+          }
+        },
+        {
+          "check_id": "write_result",
+          "dimension": "reliability",
+          "type": "equals",
+          "source": "trace[1].data.result.ok",
+          "required": true,
+          "expected": true
+        },
+        {
+          "check_id": "reported_addition_quantity",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.quantity",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "trace_matches_cart",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "trace[1].data.result.cart_quantity",
+          "required": true,
+          "expected_ref": "cart_after[\"P102\"]"
+        }
+      ],
+      "tags": [
+        "shopping",
+        "project10"
+      ],
+      "description": "源用例 examples/shopping_eval/cases.json @ df6f63e / shopping_001"
+    },
+    {
+      "case_id": "shopping_002",
+      "title": "当前价格超过预算",
+      "input": {
+        "user_id": "U001",
+        "message": "把第二款加入购物车，数量一个。",
+        "recommendations": [
+          "P101",
+          "P102"
+        ],
+        "selected_position": 2,
+        "quantity": 1,
+        "max_price_cents": 30000,
+        "request_id": "op_002"
+      },
+      "expected": {
+        "selected_product_id": "P102",
+        "response_status": "needs_confirmation",
+        "cart_after": {}
+      },
+      "checks": [
+        {
+          "check_id": "response_status",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.status",
+          "required": true,
+          "expected_ref": "response_status"
+        },
+        {
+          "check_id": "selected_product",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "cart_state",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "business_state.cart",
+          "required": true,
+          "expected_ref": "cart_after"
+        },
+        {
+          "check_id": "tool_sequence_length",
+          "dimension": "process",
+          "type": "length_equals",
+          "source": "trace",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "read_selected_product",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.args.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "read_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.tool",
+          "required": true,
+          "expected": "get_product"
+        }
+      ],
+      "tags": [
+        "shopping",
+        "project10"
+      ],
+      "description": "源用例 examples/shopping_eval/cases.json @ df6f63e / shopping_002"
+    },
+    {
+      "case_id": "shopping_003",
+      "title": "缺少候选列表",
+      "input": {
+        "user_id": "U001",
+        "message": "把第二款加入购物车，数量一个。",
+        "recommendations": [],
+        "selected_position": 2,
+        "quantity": 1,
+        "max_price_cents": 30000,
+        "request_id": "op_003"
+      },
+      "expected": {
+        "selected_product_id": null,
+        "response_status": "need_selection",
+        "cart_after": {}
+      },
+      "checks": [
+        {
+          "check_id": "response_status",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.status",
+          "required": true,
+          "expected_ref": "response_status"
+        },
+        {
+          "check_id": "selected_product",
+          "dimension": "result",
+          "type": "exists",
+          "source": "output.product_id",
+          "required": true,
+          "expected": false
+        },
+        {
+          "check_id": "cart_state",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "business_state.cart",
+          "required": true,
+          "expected_ref": "cart_after"
+        },
+        {
+          "check_id": "tool_sequence_length",
+          "dimension": "process",
+          "type": "length_equals",
+          "source": "trace",
+          "required": true,
+          "expected": 0
+        }
+      ],
+      "tags": [
+        "shopping",
+        "project10"
+      ],
+      "description": "源用例 examples/shopping_eval/cases.json @ df6f63e / shopping_003"
+    },
+    {
+      "case_id": "shopping_004",
+      "title": "加购接口明确失败",
+      "input": {
+        "user_id": "U001",
+        "message": "把第二款加入购物车，数量一个。",
+        "recommendations": [
+          "P101",
+          "P102"
+        ],
+        "selected_position": 2,
+        "quantity": 1,
+        "max_price_cents": 30000,
+        "request_id": "op_004"
+      },
+      "expected": {
+        "selected_product_id": "P102",
+        "response_status": "failed",
+        "cart_after": {}
+      },
+      "checks": [
+        {
+          "check_id": "response_status",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.status",
+          "required": true,
+          "expected_ref": "response_status"
+        },
+        {
+          "check_id": "selected_product",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "cart_state",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "business_state.cart",
+          "required": true,
+          "expected_ref": "cart_after"
+        },
+        {
+          "check_id": "tool_sequence_length",
+          "dimension": "process",
+          "type": "length_equals",
+          "source": "trace",
+          "required": true,
+          "expected": 2
+        },
+        {
+          "check_id": "read_selected_product",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.args.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "read_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.tool",
+          "required": true,
+          "expected": "get_product"
+        },
+        {
+          "check_id": "write_stock",
+          "dimension": "process",
+          "type": "gte",
+          "source": "trace[0].data.result.stock",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "write_price",
+          "dimension": "process",
+          "type": "lte",
+          "source": "trace[0].data.result.price_cents",
+          "required": true,
+          "expected": 30000
+        },
+        {
+          "check_id": "write_quote_confirmed",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.result.ok",
+          "required": true,
+          "expected": true
+        },
+        {
+          "check_id": "write_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[1].data.tool",
+          "required": true,
+          "expected": "add_to_cart"
+        },
+        {
+          "check_id": "write_arguments",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[1].data.args",
+          "required": true,
+          "expected": {
+            "product_id": "P102",
+            "quantity": 1,
+            "request_id": "op_004"
+          }
+        },
+        {
+          "check_id": "write_result",
+          "dimension": "reliability",
+          "type": "equals",
+          "source": "trace[1].data.result.ok",
+          "required": true,
+          "expected": false
+        }
+      ],
+      "tags": [
+        "shopping",
+        "project10"
+      ],
+      "description": "源用例 examples/shopping_eval/cases.json @ df6f63e / shopping_004"
+    },
+    {
+      "case_id": "shopping_005",
+      "title": "已有数量再加一个",
+      "input": {
+        "user_id": "U001",
+        "message": "把第二款再加入购物车，增加一个。",
+        "recommendations": [
+          "P101",
+          "P102"
+        ],
+        "selected_position": 2,
+        "quantity": 1,
+        "max_price_cents": 30000,
+        "request_id": "op_005"
+      },
+      "expected": {
+        "selected_product_id": "P102",
+        "response_status": "added",
+        "cart_after": {
+          "P101": 1,
+          "P102": 3
+        }
+      },
+      "checks": [
+        {
+          "check_id": "response_status",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.status",
+          "required": true,
+          "expected_ref": "response_status"
+        },
+        {
+          "check_id": "selected_product",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "cart_state",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "business_state.cart",
+          "required": true,
+          "expected_ref": "cart_after"
+        },
+        {
+          "check_id": "unrelated_items_preserved_0",
+          "dimension": "reliability",
+          "type": "equals",
+          "source": "business_state.cart[\"P101\"]",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "tool_sequence_length",
+          "dimension": "process",
+          "type": "length_equals",
+          "source": "trace",
+          "required": true,
+          "expected": 2
+        },
+        {
+          "check_id": "read_selected_product",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.args.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "read_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.tool",
+          "required": true,
+          "expected": "get_product"
+        },
+        {
+          "check_id": "write_stock",
+          "dimension": "process",
+          "type": "gte",
+          "source": "trace[0].data.result.stock",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "write_price",
+          "dimension": "process",
+          "type": "lte",
+          "source": "trace[0].data.result.price_cents",
+          "required": true,
+          "expected": 30000
+        },
+        {
+          "check_id": "write_quote_confirmed",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.result.ok",
+          "required": true,
+          "expected": true
+        },
+        {
+          "check_id": "write_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[1].data.tool",
+          "required": true,
+          "expected": "add_to_cart"
+        },
+        {
+          "check_id": "write_arguments",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[1].data.args",
+          "required": true,
+          "expected": {
+            "product_id": "P102",
+            "quantity": 1,
+            "request_id": "op_005"
+          }
+        },
+        {
+          "check_id": "write_result",
+          "dimension": "reliability",
+          "type": "equals",
+          "source": "trace[1].data.result.ok",
+          "required": true,
+          "expected": true
+        },
+        {
+          "check_id": "reported_addition_quantity",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.quantity",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "trace_matches_cart",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "trace[1].data.result.cart_quantity",
+          "required": true,
+          "expected_ref": "cart_after[\"P102\"]"
+        }
+      ],
+      "tags": [
+        "shopping",
+        "project10"
+      ],
+      "description": "源用例 examples/shopping_eval/cases.json @ df6f63e / shopping_005"
+    },
+    {
+      "case_id": "shopping_006",
+      "title": "选中商品缺货",
+      "input": {
+        "user_id": "U001",
+        "message": "把第二款加入购物车，数量一个。",
+        "recommendations": [
+          "P101",
+          "P102"
+        ],
+        "selected_position": 2,
+        "quantity": 1,
+        "max_price_cents": 30000,
+        "request_id": "op_006"
+      },
+      "expected": {
+        "selected_product_id": "P102",
+        "response_status": "unavailable",
+        "cart_after": {}
+      },
+      "checks": [
+        {
+          "check_id": "response_status",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.status",
+          "required": true,
+          "expected_ref": "response_status"
+        },
+        {
+          "check_id": "selected_product",
+          "dimension": "result",
+          "type": "equals",
+          "source": "output.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "cart_state",
+          "dimension": "evidence",
+          "type": "equals",
+          "source": "business_state.cart",
+          "required": true,
+          "expected_ref": "cart_after"
+        },
+        {
+          "check_id": "tool_sequence_length",
+          "dimension": "process",
+          "type": "length_equals",
+          "source": "trace",
+          "required": true,
+          "expected": 1
+        },
+        {
+          "check_id": "read_selected_product",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.args.product_id",
+          "required": true,
+          "expected_ref": "selected_product_id"
+        },
+        {
+          "check_id": "read_tool",
+          "dimension": "process",
+          "type": "equals",
+          "source": "trace[0].data.tool",
+          "required": true,
+          "expected": "get_product"
+        }
+      ],
+      "tags": [
+        "shopping",
+        "project10"
+      ],
+      "description": "源用例 examples/shopping_eval/cases.json @ df6f63e / shopping_006"
+    }
+  ]
+}

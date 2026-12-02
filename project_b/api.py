@@ -19,6 +19,7 @@ SUITE_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/cases(?:/([^/]+)/spec
 RUN_PATH = re.compile(r"/runs/([^/]+)(?:/(report|records|rescore|cases/([^/]+)))?")
 CATALOG_SUITE_PATH = re.compile(r"/suites/([^/]+)(?:/(cases|versions))?")
 CATALOG_CASE_PATH = re.compile(r"/cases/([^/]+)")
+AGENT_PATH = re.compile(r"/agents/([^/]+)(?:/(versions)(?:/([^/]+))?)?")
 RULE_PATH = re.compile(r"/rule-versions/([^/]+)(/activate)?")
 
 
@@ -78,6 +79,16 @@ def request_key(handler):
 
 
 def read_route(backend, path, query):
+    if path == "/agents":
+        return paginate(backend.agents.list(), *page(parameters(query, ("offset", "limit"))))
+    if match := AGENT_PATH.fullmatch(path):
+        identity, resource, version = match.groups()
+        parameters(query)
+        if version is not None:
+            return backend.agents.config(identity, version)
+        if resource is None:
+            return backend.agents.detail(identity)
+        raise missing("接口")
     if path == "/suites":
         args = parameters(query, ("workflow", "offset", "limit"))
         return backend.list_suites(choice(args, "workflow", backend.workflows), *page(args))
@@ -155,6 +166,10 @@ def write_route(backend, path, handler, query):
         if match := CATALOG_CASE_PATH.fullmatch(path):
             return backend.save_case(read_body(handler), match[1])
         raise missing("接口")
+    if path == "/agents":
+        return backend.save_agent(read_body(handler), request_key(handler))
+    if (match := AGENT_PATH.fullmatch(path)) and match[2] == "versions" and match[3] is None:
+        return backend.save_agent(read_body(handler), request_key(handler), match[1])
     if path == "/suites":
         return backend.register_suite(read_body(handler))
     if (match := CATALOG_SUITE_PATH.fullmatch(path)) and match[2] == "versions":

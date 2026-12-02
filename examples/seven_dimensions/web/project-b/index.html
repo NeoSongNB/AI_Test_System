@@ -19,6 +19,7 @@
 
       <nav class="navigation" aria-label="主导航">
         <a href="#workbench" data-view="workbench" aria-current="page"><span aria-hidden="true">⊞</span>评测工作台</a>
+        <a href="#agents" data-view="agents"><span aria-hidden="true">◇</span>Agent 管理</a>
         <a href="#catalog" data-view="catalog"><span aria-hidden="true">▤</span>测试集管理</a>
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
@@ -39,7 +40,7 @@
         <header class="page-intro">
           <div>
             <h1 id="page-title">Agent 评测工作台</h1>
-            <p id="page-description">选择测试集，提交执行数据，查看七维结果。</p>
+            <p id="page-description">选择测试集，执行 Agent 或导入记录，查看七维结果。</p>
           </div>
           <div class="intro-actions" id="intro-actions">
             <button type="button" class="button primary" id="run-active" disabled><span aria-hidden="true">▷</span> <span>开始评测</span></button>
@@ -60,7 +61,7 @@
             </div>
             <ol class="workflow" id="workflow-steps">
               <li><span class="step-marker">1</span><div><strong>选择测试集</strong><small>固定用例和版本</small></div></li>
-              <li><span class="step-marker">2</span><div><strong>提交执行数据</strong><small>Fixture 或已有记录</small></div></li>
+              <li><span class="step-marker">2</span><div><strong>发起评测</strong><small>外部 Agent、Fixture 或已有记录</small></div></li>
               <li><span class="step-marker">3</span><div><strong>查看七维评测</strong><small>规则、裁判与证据</small></div></li>
               <li><span class="step-marker">4</span><div><strong>比较历史</strong><small>回归对比或重新评分</small></div></li>
             </ol>
@@ -77,7 +78,12 @@
                     <button class="text-button" type="button" id="rescore-open">重新评分</button>
                   </div>
                 </div>
+                <p id="run-progress" class="panel-note" role="status" hidden></p>
                 <div id="summary" class="summary-strip" hidden></div>
+                <details class="dimensions" id="agent-evidence" hidden>
+                  <summary>Agent 执行与证据覆盖</summary>
+                  <div id="agent-evidence-rows" class="dimension-rows"></div>
+                </details>
                 <details class="dimensions" id="dimension-panel" hidden>
                   <summary>套题维度汇总</summary>
                   <div id="dimension-rows" class="dimension-rows"></div>
@@ -153,6 +159,21 @@
           </div>
         </section>
 
+        <section id="view-agents" aria-labelledby="page-title" hidden>
+          <section class="panel">
+            <div class="panel-heading">
+              <h2>已注册 Agent</h2>
+              <button type="button" class="button primary" data-action="create-agent">注册 Agent</button>
+            </div>
+            <div class="table-scroll">
+              <table class="catalog-table">
+                <thead><tr><th scope="col">Agent</th><th scope="col">Adapter</th><th scope="col">最新版本</th><th scope="col">操作</th></tr></thead>
+                <tbody id="agent-rows"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
         <section id="view-history" aria-labelledby="page-title" hidden>
           <section class="panel">
             <div class="panel-heading">
@@ -226,15 +247,38 @@
     </form>
   </dialog>
 
+  <dialog id="agent-dialog" aria-labelledby="agent-title">
+    <form id="agent-form">
+      <div class="dialog-heading"><h2 id="agent-title">注册 Agent</h2><button type="button" class="close-dialog" data-close="agent-dialog" aria-label="关闭">×</button></div>
+      <label id="agent-version-field" class="stack" hidden>配置版本<select id="agent-version"></select></label>
+      <label class="stack">Agent 配置 JSON<textarea id="agent-json" rows="16" spellcheck="false" required></textarea></label>
+      <p class="subtle">鉴权仅填写本机环境变量引用。保存配置会创建新版本。</p>
+      <p class="dialog-error" id="agent-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" data-close="agent-dialog">关闭</button>
+        <button type="button" class="button secondary" id="agent-use" hidden>选择此版本</button>
+        <button type="submit" class="button primary" id="agent-save">注册</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="run-dialog" aria-labelledby="run-title">
     <form id="run-form">
       <div class="dialog-heading"><h2 id="run-title">开始评测</h2><button type="button" class="close-dialog" data-close="run-dialog" aria-label="关闭">×</button></div>
       <p id="run-suite" class="source-box"></p>
       <div id="run-inputs" class="stack">
-        <label class="stack">执行数据<select id="run-mode"><option value="records">导入执行记录</option><option value="fixture">Fixture 模拟执行</option></select></label>
+        <label class="stack">执行模式<select id="run-mode"><option value="records">导入执行记录</option><option value="fixture">Fixture 模拟执行</option><option value="external_http">外部 Agent HTTP</option></select></label>
+        <div class="stack" id="run-external" hidden>
+          <label class="stack">Agent<select id="run-agent"></select></label>
+          <label class="stack">Agent 配置版本<select id="run-agent-version"></select></label>
+          <label class="stack">测试集<select id="run-suite-id"></select></label>
+          <label class="stack">测试集版本<select id="run-suite-version"></select></label>
+        </div>
         <label class="stack">每道用例执行次数<input id="run-repeat" type="number" min="1" max="10" value="1" required></label>
-        <label class="file-field">执行数据 JSON<input id="run-file" type="file" accept=".json,application/json"></label>
-        <p class="subtle">支持记录数组，或包含 records / fixtures 的 JSON 对象。</p>
+        <div id="run-file-fields">
+          <label class="file-field">执行数据 JSON<input id="run-file" type="file" accept=".json,application/json"></label>
+          <p class="subtle">支持记录数组，或包含 records / fixtures 的 JSON 对象。</p>
+        </div>
       </div>
       <label class="checkbox-line"><input type="checkbox" id="run-judge">启用 LLM Judge</label>
       <label class="stack" id="run-model-field" hidden>裁判模型<input id="run-model" maxlength="512" placeholder="使用本机配置的默认模型"></label>

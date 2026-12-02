@@ -93,6 +93,8 @@ def recover_runs(root):
             continue
         status = read_json(status_path)
         if status["status"] in {"queued", "running"}:
+            if "current_external_task_id" in status:
+                status["current_external_task_id"] = None
             status.update(
                 status="failed", current_case_id=None, current_repeat_index=None, finished_at=now(),
                 finished_cases=len(list((directory / "cases").glob("*.json"))),

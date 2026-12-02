@@ -1,6 +1,6 @@
 # AI_Test_System · Agent 评测工作台
 
-项目 B 第一阶段提供独立的内部评测引擎。用户创建测试集及 Case，选择 Fixture 或导入已有执行记录，运行确定性断言和可选 LLM Judge，然后查看七维报告、比较历史或重新评分。新数据目录为空。
+项目 B 可通过同步或异步 HTTP 执行外部 Agent，也支持 Fixture 和导入已有执行记录。工作台固定 Agent、测试集与用例版本，采集每轮输出和可选证据，通过确定性断言与可选 LLM Judge 生成七维报告。历史运行支持比较与重新评分。新数据目录为空。
 
 ## 启动
 
@@ -15,19 +15,35 @@ python examples/seven_dimensions/server.py
 ## 使用流程
 
 1. 在「测试集管理」创建 Case，填写输入或多轮 turns、expected 和 checks。创建测试集时引用 Case ID，也可以导入含内嵌 Case 的测试集 JSON。
-2. 在「发起评测」选择数据来源、重复次数与 Judge 配置。Fixture 可按 Case 提交模板，导入模式按 Case 和 repeat_index 提交每次实际记录。
+2. 在「开始评测」选择执行模式。外部 Agent HTTP 模式使用「Agent 管理」注册的 Agent 与配置版本，可选择测试集版本、重复次数和 Judge。Fixture 可按 Case 提交模板，执行记录模式按 Case 和 repeat_index 提交每次实际记录。
 3. 在运行详情查看单次或重复执行、七维统计、规则与裁判判定、证据引用。报告可下载 JSON 或独立打开 HTML。
 4. 从历史选择两次运行比较。重新评分会复用已保存的执行记录，并生成独立的新报告。
 
 Judge 默认关闭。启用后，默认裁判为火山方舟的 doubao-seed-2-1-lite-260915。将凭据写入本机 .env 的 PROJECT_B_JUDGE_API_KEY。文本检查传入文本证据，图片检查通过 image_refs 指定执行记录中的图片证据。Judge 超时或证据无效时保留 unknown。
 
+## 本地 HTTP Agent 演示
+
+另开终端启动独立 Mock 服务，再按需生成同步或异步配置。
+
+```powershell
+python examples/mock_agents/shopping_agent_server.py --port 8787
+```
+
+```powershell
+python examples/mock_agents/configure.py --port 8787 --adapter sync_http
+python examples/mock_agents/configure.py --port 8787 --adapter async_http
+```
+
+把输出的 JSON 粘贴到「Agent 管理」注册。随后「导入套题」选择 [购物套题](examples/mock_agents/shopping-suite.json)，在「开始评测」选择外部 Agent HTTP 并发起运行。将真实 Agent 的地址、接口、映射和凭据引用替换为其实际配置即可接入。 [HTTP Agent 接入指南](docs/agent-integration-guide.md)
+
 ## 验证和演示
 
 ```powershell
 python -m unittest discover -s tests -v
+node tests/test_external_ui.mjs reports/phase2-browser-demo
 python tests/test_phase1.py --demo reports/phase1-demo
 ```
 
-演示导出 Fixture、导入记录和重评分三套 JSON/HTML 报告及评分对比。Fixture 使用虚构数据和回环地址上的裁判替身，演示数据写在隔离目录。
+浏览器验收需要 Node.js 22 或更新版本和 Chrome，使用独立 Mock Agent 和新数据目录。第一阶段演示导出 Fixture、导入记录和重评分三套报告及评分对比。两套演示使用本地测试服务。
 
-[后端架构与工作流](docs/backend-architecture.md) · [API 契约](docs/api-contract.md) · [核心数据结构](docs/data-model.md) · [第一阶段验收记录](docs/phase1-verification.md)
+[后端架构与工作流](docs/backend-architecture.md) · [API 契约](docs/api-contract.md) · [核心数据结构](docs/data-model.md) · [第一阶段验收记录](docs/phase1-verification.md) · [第二阶段 Spec](docs/phase2-spec.md) · [第二阶段验收记录](docs/phase2-verification.md)

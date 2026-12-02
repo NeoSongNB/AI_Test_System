@@ -79,6 +79,9 @@ def build_report(status, rows):
         "failed_checks": [{"case_id": row["case_id"], "repeat_index": row["repeat_index"], "check_id": check["check_id"],
                            "reason": check["reason"]} for row in rows for check in row["checks"] if check["status"] == "fail"],
     }
+    if status.get("agent"):
+        summary["unobservable_attempts"]["artifacts"] = sum(not row["observation"].get("artifacts") for row in rows)
+        summary["http_elapsed_ms"] = metric_summary([row["execution"].get("http_elapsed_ms") for row in rows])
     return {**status, "summary": summary, "cases": rows}
 
 
@@ -98,6 +101,11 @@ def render_report(report):
              "<h1>项目 B 评测报告</h1>",
              f"<p>{escape(report.get('suite_title', report['suite_id']))} v{escape(report['suite_version'])}"
              f" · {escape(report['mode'])} · <code>{escape(report['run_id'])}</code></p>"]
+    if agent := report.get("agent"):
+        parts.append(f"<p>Agent {escape(agent['name'])} v{escape(agent['config_version'])} · "
+                     f"{escape(agent['adapter_type'])}</p>")
+        elapsed = summary["http_elapsed_ms"]["total"]
+        parts.append(f"<p>HTTP 总耗时 {elapsed if elapsed is not None else '—'} ms。</p>")
     if report.get("data_kind") == "fixture":
         parts.append("<p><strong>Fixture</strong> · 固定执行数据用于验证评测引擎。</p>")
     elif report.get("data_kind") == "mixed":
@@ -126,8 +134,13 @@ def render_report(report):
     parts.append("<h2>用例结果</h2>")
     for row in report["cases"]:
         title = escape(row.get("title", row["case_id"]))
+        execution = row["execution"]
         parts.append(f"<section><h3>{title} · 执行 {row['repeat_index'] + 1}</h3>"
-                     f"<p>执行 {escape(row['execution']['status'])} · 评测 {escape(row['case_status'])}</p><ul>")
+                     f"<p>执行 {escape(execution['status'])} · 评测 {escape(row['case_status'])}</p>")
+        if "http_elapsed_ms" in execution:
+            external = escape(execution.get("external_status") or "—")
+            parts.append(f"<p>HTTP {execution.get('http_status') or '—'} · {execution['http_elapsed_ms']} ms · 外部状态 {external}</p>")
+        parts.append("<ul>")
         for check in row["checks"]:
             refs = ", ".join(check["evidence_refs"])
             score = f" · 评分 {check['score']:.3g}" if check.get("score") is not None else ""

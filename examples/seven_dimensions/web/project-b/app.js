@@ -8,10 +8,12 @@ const labels = {
   pass: "通过", fail: "失败", unknown: "证据不足", na: "不适用",
   queued: "待执行", running: "运行中", completed: "已完成", failed: "执行失败",
   active: "已生效", candidate: "候选", archived: "已归档", inconclusive: "无法确认",
+  external_http: "外部 Agent HTTP", sync_http: "同步 HTTP", async_http: "异步 HTTP",
   records: "执行记录", fixture: "Fixture", rescore: "重新评分", live: "在线", offline: "离线", mock: "模拟",
 };
 const views = {
-  workbench: ["Agent 评测工作台", "选择测试集，提交执行数据，查看七维结果。"],
+  workbench: ["Agent 评测工作台", "选择测试集，执行 Agent 或导入记录，查看七维结果。"],
+  agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
   catalog: ["测试集管理", "编写用例与评分标准，固定版本后用于评测。"],
   history: ["运行历史", "按套题查看每次评测使用的规则与执行状态。"],
   versions: ["规则版本", "查看当前生效版本、候选规则及其验证依据。"],
@@ -26,6 +28,7 @@ const state = {
   runs: [], history: null, versions: null, version: null, historyOffset: 0, versionOffset: 0,
   report: null, run: null, detail: null, comparison: null, busy: false,
   catalogCases: [], editor: null, runForm: null,
+  agents: [], agentEditor: null, selectedAgent: null, agentVersions: new Map(),
   teaching: null, activation: null, imported: null, importVersion: null, submitRun: null,
 };
 let retryAction = null;
@@ -219,7 +222,7 @@ async function selectSuite(suite, loadLatest = true) {
 
 async function loadInitial() {
   try {
-    await reloadCatalog();
+    await Promise.all([reloadCatalog(), loadAgents()]);
     if (!state.suites.length) await loadHistory();
     statusConnection("online", "本地服务已连接");
   } catch (error) {
@@ -254,7 +257,8 @@ function renderWorkflow() {
 function renderResults() {
   const { report, run, cases, detail } = state;
   $("results-meta").textContent = run
-    ? [label(run.mode), run.rule_version_id, short(run.run_id)].filter(Boolean).join(" · ")
+    ? [label(run.mode), run.agent && `${run.agent.name} v${run.agent.config_version} (${label(run.agent.adapter_type)})`,
+        run.rule_version_id, short(run.run_id)].filter(Boolean).join(" · ")
     : state.suite ? `${state.suite.title} · ${state.suite.case_count} 道用例` : "暂无套题";
   $("report-tools").hidden = !report;
   if (report) {
@@ -262,6 +266,8 @@ function renderResults() {
     $("report-json").download = report.run_id + ".json";
     $("report-link").href = `${prefix}/runs/${escId(report.run_id)}/report?format=html`;
   }
+  renderRunProgress(run);
+  renderAgentEvidence(report);
   $("summary").hidden = !report;
   $("dimension-panel").hidden = !report;
   if (report) {
@@ -292,7 +298,7 @@ function renderResults() {
   $("results-note").hidden = !!report || !state.suite;
   $("results-note").textContent = run?.status === "failed"
     ? run.error?.message || "这次运行失败。"
-    : "提交执行记录后，可查看各检查项的判定与证据。";
+    : "完成评测后，可查看各检查项的判定与证据。";
 }
 
 function resolveReference(row, reference) {
@@ -336,7 +342,11 @@ function renderEvidence() {
       const count = attempt.checks.filter((check) => check.status === status).length;
       return count ? `${label(status)} ${count}` : "";
     }).filter(Boolean).join(" · ");
-    return `<th scope="col">${attemptLabel(attempt, index)}<small>${counts}</small></th>`;
+    const execution = attempt.execution;
+    const http = attempt.source === "external_http" && execution
+      ? `<small>${e(label(execution.status))} · HTTP ${e(execution.http_status ?? "—")} · ${e(execution.http_elapsed_ms)} ms${execution.external_status ? " · " + e(execution.external_status) : ""}</small>`
+      : "";
+    return `<th scope="col">${attemptLabel(attempt, index)}<small>${counts}</small>${http}</th>`;
   }).join("") : "";
   const rows = Object.entries(dimensions).map(([key, name]) => {
     const groups = attempts.map((attempt) => attempt.checks.filter((check) => check.dimension === key));
@@ -386,7 +396,7 @@ $("evidence-content").addEventListener("toggle", ({ target }) => {
   } else {
     const output = target.querySelector(".record-content");
     if (output.childElementCount) return;
-    const keys = ["execution", "input", "output", "turns", "trace", "artifacts", "metrics", "observation", "judge", "error", "evaluation_error"];
+    const keys = ["execution", "input", "output", "turns", "trace", "artifacts", "metrics", "business_state", "observation", "evidence_issues", "judge", "error", "evaluation_error"];
     const data = Object.fromEntries(keys.map((key) => [key, attempt[key]]));
     output.innerHTML = turnEvidence(attempt) + `<pre class="json-display">${e(JSON.stringify(data, null, 2))}</pre>
       <p class="panel-note">规则 ${e(attempt.applied_rule_version_id || "—")} · 环境 ${e(attempt.environment_id)}</p>`;
@@ -507,6 +517,7 @@ function render() {
   renderHistory();
   renderVersions();
   renderCatalog();
+  renderAgents();
   syncControls();
 }
 
@@ -552,7 +563,10 @@ async function followRun(job) {
       await compareCandidate();
       return;
     }
-    setNotice(`评测进行中 · ${status.finished_cases} / ${status.total_cases} 次执行`);
+    Object.assign(state, { run: status, report: null, detail: null });
+    renderResults();
+    renderEvidence();
+    setNotice(status.agent ? "" : `评测进行中 · ${status.finished_cases} / ${status.total_cases} 次执行`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   throw new RequestError("运行尚未完成。重试可继续查询同一次运行。");
@@ -762,6 +776,10 @@ document.addEventListener("click", (event) => {
     handleCatalog(kind, id);
     return;
   }
+  if (kind === "create-agent" || kind === "edit-agent") {
+    openAgentEditor(id);
+    return;
+  }
   if (kind === "run-candidate") openImport(state.candidate);
   if (kind === "activate") showActivation();
   if (kind === "teach") showTeach(state.detail.checks.find((check) => check.check_id === id), state.detail);
@@ -943,17 +961,178 @@ function comparisonDetails(result) {
   }).join("");
 }
 
+async function loadAgents() {
+  state.agents = await listAll("/agents");
+  state.agentVersions.clear();
+}
+
+async function agentDetail(id) {
+  if (!state.agentVersions.has(id)) {
+    state.agentVersions.set(id, await api("/agents/" + escId(id)));
+  }
+  return state.agentVersions.get(id);
+}
+
+function agentConfig(id, version) {
+  return api(`/agents/${escId(id)}/versions/${escId(version)}`);
+}
+
+function renderAgents() {
+  $("agent-rows").innerHTML = state.agents.map((agent) => `<tr>
+    <td><strong>${e(agent.name)}</strong><code class="row-meta">${e(agent.agent_id)}</code></td>
+    <td>${e(label(agent.adapter_type))}</td><td>v${e(agent.latest_version)}</td>
+    <td>${catalogButton("edit-agent", agent.agent_id, "配置与版本")}</td></tr>`).join("")
+    || '<tr><td class="empty-cell" colspan="4">暂无已注册 Agent。</td></tr>';
+}
+
+function openAgentEditor(id) {
+  action(async () => {
+    const current = id ? await agentDetail(id) : null;
+    const value = current ? await agentConfig(id, current.latest_version) : {
+      agent_id: "local-agent", name: "本地 Agent", adapter_type: "sync_http",
+      base_url: "http://127.0.0.1:8787", session_mode: "stateless",
+      request: { path: "/api/chat", input_mapping: { message: "turn.input.message" } },
+      response: { output_path: "$.data" },
+    };
+    state.agentEditor = { id, key: null, digest: null };
+    $("agent-title").textContent = current ? current.name : "注册 Agent";
+    $("agent-version-field").hidden = !current;
+    $("agent-use").hidden = !current;
+    $("agent-version").innerHTML = (current?.versions || []).map(({ config_version }) =>
+      `<option value="${e(config_version)}">v${e(config_version)}</option>`).join("");
+    $("agent-json").value = JSON.stringify(value, null, 2);
+    $("agent-save").textContent = current ? "保存为新版本" : "注册";
+    $("agent-error").hidden = true;
+    $("agent-dialog").showModal();
+  }, { retry: true });
+}
+
+$("agent-version").addEventListener("change", () => {
+  const { id } = state.agentEditor;
+  const version = $("agent-version").value;
+  action(async () => {
+    $("agent-json").value = JSON.stringify(await agentConfig(id, version), null, 2);
+  }, { target: "agent-error", retry: true });
+});
+
+$("agent-use").addEventListener("click", () => {
+  state.selectedAgent = { id: state.agentEditor.id, version: $("agent-version").value };
+  $("agent-dialog").close();
+  navigate("workbench");
+  if (state.suite) openRunForm(null, "external_http");
+  else setNotice("已选择 Agent。导入或选择测试集后即可发起评测。");
+});
+
+$("agent-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const editor = state.agentEditor;
+  action(async () => {
+    let config;
+    try { config = JSON.parse($("agent-json").value); }
+    catch { throw new RequestError("请输入合法的 Agent 配置 JSON。"); }
+    if (!config || Array.isArray(config) || typeof config !== "object") {
+      throw new RequestError("Agent 配置必须是 JSON 对象。");
+    }
+    if (editor.id) delete config.config_version;
+    const digest = JSON.stringify(config);
+    if (editor.digest !== digest) {
+      editor.digest = digest;
+      editor.key = crypto.randomUUID();
+    }
+    const result = await api(editor.id ? `/agents/${escId(editor.id)}/versions` : "/agents", config, editor.key);
+    await loadAgents();
+    state.selectedAgent = { id: result.agent_id, version: result.latest_version };
+    $("agent-dialog").close();
+  }, { target: "agent-error", success: "Agent 配置已保存。" });
+});
+
+function renderRunProgress(run) {
+  const element = $("run-progress");
+  element.hidden = !run?.agent || !["running", "queued"].includes(run.status);
+  if (element.hidden) return;
+  const current = run.current_case_id
+    ? ` · ${run.current_case_id} · 第 ${run.current_repeat_index + 1} 次` : "";
+  element.textContent = `${run.run_id} · ${run.agent.name} · ${label(run.status)} · ${run.total_suite_cases} 道用例 · ${run.finished_cases} / ${run.total_cases} 次执行${current}`;
+}
+
+function renderAgentEvidence(report) {
+  $("agent-evidence").hidden = !report?.agent;
+  if (!report?.agent) return;
+  const { unobservable_attempts: gaps, total_attempts: total, execution, http_elapsed_ms: http } = report.summary;
+  const evidence = { input_output: "输入输出", trace: "Trace", token_usage: "Token",
+    business_state: "业务状态", artifacts: "产物", cost: "成本" };
+  const rows = Object.entries(evidence).filter(([key]) => Object.hasOwn(gaps, key)).map(([key, title]) =>
+    `<div><strong>${title}</strong><span>${total - gaps[key]} / ${total} 次有证据</span></div>`);
+  if (http) rows.unshift(`<div><strong>HTTP 总耗时</strong><span>${e(http.total ?? "—")} ms</span></div>`);
+  rows.unshift(`<div><strong>外部执行</strong><span>完成 ${execution.completed} · 失败 ${execution.failed}</span></div>`);
+  $("agent-evidence-rows").innerHTML = rows.join("");
+}
+
+function syncSuiteVersions(preferred) {
+  const id = $("run-suite-id").value;
+  const versions = state.suites.filter((suite) => suite.suite_id === id);
+  $("run-suite-version").innerHTML = versions.map((suite) =>
+    `<option value="${e(suite.suite_version)}">v${e(suite.suite_version)}</option>`).join("");
+  if (versions.some((suite) => suite.suite_version === preferred)) $("run-suite-version").value = preferred;
+}
+
+async function syncAgentVersions(preferred) {
+  const id = $("run-agent").value;
+  const agent = id ? await agentDetail(id) : null;
+  if ($("run-agent").value !== id) return;
+  $("run-agent-version").innerHTML = (agent?.versions ?? []).map(({ config_version }) =>
+    `<option value="${e(config_version)}">v${e(config_version)}</option>`).join("");
+  if (agent?.versions.some((item) => item.config_version === preferred)) $("run-agent-version").value = preferred;
+}
+
+function syncRunInputs() {
+  const normal = !state.runForm.report;
+  const external = normal && $("run-mode").value === "external_http";
+  $("run-external").hidden = !external;
+  $("run-file-fields").hidden = external;
+  $("run-suite").hidden = external;
+  $("run-file").required = normal && !external;
+  for (const id of ["run-agent", "run-agent-version", "run-suite-id", "run-suite-version"]) {
+    $(id).required = external;
+  }
+}
+
+$("run-agent").addEventListener("change", () => {
+  $("run-agent-version").replaceChildren();
+  action(() => syncAgentVersions(), { target: "run-error" });
+});
+$("run-suite-id").addEventListener("change", () => syncSuiteVersions());
+$("run-mode").addEventListener("change", () => {
+  syncRunInputs();
+  if ($("run-mode").value === "external_http") {
+    action(() => syncAgentVersions(state.selectedAgent?.version), { target: "run-error" });
+  }
+});
+
 function syncJudgeOptions() {
   const enabled = $("run-judge").checked;
   $("run-model-field").hidden = !enabled;
   $("run-judge-help").hidden = !enabled;
 }
 
-function openRunForm(report = null) {
+function openRunForm(report = null, mode = "records") {
   state.runForm = { report, suite: state.suite, key: null, digest: null };
   $("run-form").reset();
   $("run-inputs").hidden = !!report;
-  $("run-file").required = !report;
+  $("run-mode").value = mode;
+  const suites = Array.from(new Map(state.suites.map((suite) => [suite.suite_id, suite.title])));
+  $("run-suite-id").innerHTML = suites.map(([id, title]) =>
+    `<option value="${e(id)}">${e(title)}</option>`).join("");
+  if (state.suite) $("run-suite-id").value = state.suite.suite_id;
+  syncSuiteVersions(state.suite?.suite_version);
+  $("run-agent").innerHTML = state.agents.map((agent) =>
+    `<option value="${e(agent.agent_id)}">${e(agent.name)} (${e(label(agent.adapter_type))})</option>`).join("")
+    || '<option value="">请先注册 Agent</option>';
+  if (state.agents.some((agent) => agent.agent_id === state.selectedAgent?.id)) {
+    $("run-agent").value = state.selectedAgent.id;
+  }
+  $("run-agent-version").replaceChildren();
+  syncRunInputs();
   $("run-scoring-field").hidden = !report;
   $("run-error").hidden = true;
   $("run-title").textContent = report ? "重新评分" : "开始评测";
@@ -962,13 +1141,16 @@ function openRunForm(report = null) {
     : state.suite.title + " v" + state.suite.suite_version;
   syncJudgeOptions();
   $("run-dialog").showModal();
+  if (mode === "external_http") action(() => syncAgentVersions(state.selectedAgent?.version), { target: "run-error" });
 }
 
 $("run-judge").addEventListener("change", syncJudgeOptions);
 $("run-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const context = state.runForm;
+  let job;
   action(async () => {
+    if (job) return followRun(job);
     const judge = $("run-judge").checked;
     const model = $("run-model").value.trim();
     const payload = { judge_profile: judge ? "llm" : "off" };
@@ -981,6 +1163,10 @@ $("run-form").addEventListener("submit", (event) => {
         try { payload.scoring = JSON.parse(value); }
         catch { throw new RequestError("评分标准改动必须为合法 JSON。"); }
       }
+    } else if ($("run-mode").value === "external_http") {
+      Object.assign(payload, { mode: "external_http", agent_id: $("run-agent").value,
+        agent_config_version: $("run-agent-version").value, suite_id: $("run-suite-id").value,
+        suite_version: $("run-suite-version").value, repeat_count: Number($("run-repeat").value) });
     } else {
       const file = $("run-file").files[0];
       if (!file || file.size > 1024 * 1024) throw new RequestError("请选择不超过 1 MiB 的 JSON 文件。");
@@ -1006,12 +1192,13 @@ $("run-form").addEventListener("submit", (event) => {
       context.digest = digest;
       context.key = crypto.randomUUID();
     }
-    const job = await api(path, payload, context.key);
+    job = await api(path, payload, context.key);
+    if (payload.mode === "external_http") state.selectedAgent = { id: payload.agent_id, version: payload.agent_config_version };
     $("run-dialog").close();
     state.comparison = null;
     navigate("workbench");
     await followRun(job);
-  }, { target: "run-error" });
+  }, { target: "run-error", retry: true });
 });
 
 function fromHash() {

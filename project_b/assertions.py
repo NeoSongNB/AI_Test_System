@@ -10,7 +10,7 @@ MISSING = object()
 TYPES = {"exists", "equals", "contains", "not_contains", "lte", "gte", "length_equals", "judge"}
 PATH = re.compile(r"(?:[A-Za-z_][\w-]*|\$\B)(?:(?:\.[A-Za-z_][\w-]*)|(?:\[(?:[0-9]{1,6}|\"(?:[^\"\\]|\\.)*\"|\*)\]))*")
 TOKEN = re.compile(r"[A-Za-z_][\w-]*|\[(\d+|\"(?:[^\"\\]|\\.)*\"|\*)\]")
-RECORD_ROOTS = {"execution", "turns", "output", "trace", "metrics", "artifacts", "observation", "error"}
+RECORD_ROOTS = {"execution", "turns", "output", "trace", "metrics", "artifacts", "business_state", "observation", "error"}
 
 
 def json_value(value, limit, field):
@@ -69,11 +69,16 @@ def get_value(value, parts):
 def observed_parts(record, parts):
     root = parts[0]
     observable = record.get("observation", {})
-    if (root == "trace" and observable.get("trace") is False
-            or root in {"output", "turns"} and observable.get("input_output") is False
+    if (root in {"trace", "business_state", "artifacts"} and observable.get(root) is False
+            or (root == "output" or root == "turns" and record.get("source") != "external_http")
+            and observable.get("input_output") is False
             or root == "metrics" and parts[1:] in (["agent_tokens"], ["agent_cost"])
             and observable.get("token_usage" if parts[1] == "agent_tokens" else "cost") is False):
         return MISSING
+    if root == "turns" and len(parts) >= 3 and isinstance(parts[1], int) and parts[2] == "output":
+        turn = get_value(record, parts[:2])
+        if isinstance(turn, dict) and turn.get("observed_output") is False:
+            return MISSING
     return get_value(record, parts)
 
 
