@@ -1,0 +1,21 @@
+{
+  "run_id": "691fbfd773e043df9e687ceb6400f0fc",
+  "case_id": "shopping_001",
+  "agent_mode": "sync_http",
+  "case_count": 1,
+  "attempts": 1,
+  "checks": {
+    "fail": 0,
+    "unknown": 0,
+    "pass": 14,
+    "na": 0
+  },
+  "execution": {
+    "completed": 1,
+    "failed": 0,
+    "evaluation_errors": 0
+  },
+  "trace_events": 2,
+  "judge_calls": 0,
+  "actual_cart_quantity": 1
+}
