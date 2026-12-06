@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project B Trace v1 (incremental envelope)",
+  "type": "object",
+  "required": ["schema_version", "agent_id", "trace_id", "spans"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1"},
+    "agent_id": {"$ref": "span-v1.json#/$defs/identifier"},
+    "trace_id": {"$ref": "span-v1.json#/$defs/identifier"},
+    "agent_version": {"$ref": "span-v1.json#/$defs/label"},
+    "run_id": {"$ref": "#/$defs/correlation_id"},
+    "trial_id": {"$ref": "#/$defs/correlation_id"},
+    "metadata": {"type": "object"},
+    "spans": {"type": "array", "maxItems": 128, "items": {"$ref": "span-v1.json"}},
+    "end": {
+      "type": "object",
+      "required": ["status", "end_time", "expected_span_count"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "span-v1.json#/$defs/status"},
+        "end_time": {"$ref": "span-v1.json#/$defs/timestamp"},
+        "expected_span_count": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"spans": {"maxItems": 0}}},
+      "then": {"required": ["end"]}
+    },
+    {
+      "if": {"required": ["run_id"], "properties": {"run_id": {"type": "string"}}},
+      "then": {"required": ["trial_id"], "properties": {"trial_id": {"type": "string"}}}
+    },
+    {
+      "if": {"required": ["trial_id"], "properties": {"trial_id": {"type": "string"}}},
+      "then": {"required": ["run_id"], "properties": {"run_id": {"type": "string"}}}
+    }
+  ],
+  "$defs": {
+    "correlation_id": {"anyOf": [{"$ref": "span-v1.json#/$defs/identifier"}, {"type": "null"}]}
+  }
+}

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "project-b-agent-sdk"
+version = "0.1.0"
+description = "Framework-independent Python tracing SDK for Project B"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/NeoSongNB/AI_Test_System"
+Documentation = "https://github.com/NeoSongNB/AI_Test_System/tree/main/sdk/python"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+project_b_agent_sdk = ["schemas/*.json"]

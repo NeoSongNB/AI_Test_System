@@ -42,6 +42,12 @@ python examples/mock_agents/configure.py --port 8787 --adapter async_http
 
 把输出的 JSON 粘贴到「Agent 管理」注册。随后「导入套题」选择 [购物套题](examples/mock_agents/shopping-suite.json)，在「开始评测」选择外部 Agent HTTP 并发起运行。将真实 Agent 的地址、接口、映射和凭据引用替换为其实际配置即可接入。 [HTTP Agent 接入指南](docs/agent-integration-guide.md)
 
+## 通用 Python Agent SDK
+
+外部 Agent 可以为 Python 函数手动添加 Trace 埋点，并通过 HTTP 上报 Span。SDK 独立安装，运行时仅使用 Python 标准库。本阶段使用独立 Mock Trace Collector 验证上报协议。现有工作台继续从 HTTP Agent 的业务响应读取评测证据。
+
+[SDK 安装与接入](sdk/python/README.md) · [Trace 上报协议](sdk/python/docs/protocol-v1.md) · [SDK 测试报告](sdk/python/TEST_REPORT.md)
+
 ## 验证和演示
 
 ```powershell
