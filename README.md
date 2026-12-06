@@ -46,7 +46,7 @@ python examples/mock_agents/configure.py --port 8787 --adapter async_http
 
 外部 Agent 可以为 Python 函数手动添加 Trace 埋点，并通过 HTTP 上报 Span。SDK 独立安装，运行时仅使用 Python 标准库。本阶段使用独立 Mock Trace Collector 验证上报协议。现有工作台继续从 HTTP Agent 的业务响应读取评测证据。
 
-[SDK 安装与接入](sdk/python/README.md) · [Trace 上报协议](sdk/python/docs/protocol-v1.md) · [SDK 测试报告](sdk/python/TEST_REPORT.md)
+[SDK 安装与接入](sdk/python/README.md) · [给编程 AI 的接入说明](sdk/python/docs/ai-integration.md) · [Trace 上报协议](sdk/python/docs/protocol-v1.md) · [SDK 测试报告](sdk/python/TEST_REPORT.md)
 
 ## 验证和演示
 

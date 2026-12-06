@@ -10,9 +10,22 @@ const q=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"']/g,c=>({'
 const pages={home:'工作台',agent:'Agent 接入中心',cases:'Case 中心',evaluator:'Evaluator 中心',runs:'评测实验',trace:'Trace 中心',report:'报告与归因中心',online:'在线评测与监控',iterate:'迭代中心'};
 let page='agent',tab='总览',caseTab='评测集',caseView='卡片视图',selected=0,ruleIndex=1,spanIndex=2,filter='全部',confirmedCases=new Set(),review='',query='',runCount=0;
 let agents=[{id:'demo-agent',name:'示例 Agent',version:'1.0.0',trace:true,ready:true,enabled:true,endpoint:'https://agent.example.test/run',method:'POST',mode:'同步 HTTP',inputMap:'Case.input → request.input',outputMap:'response.output → ExecutionRecord',timeout:60,auth:'凭据引用'}], activeAgent=0, executionEnv={mode:'外部运行环境',profile:'Sandbox v2',isolated:true}, demoRuns=[];
-const sdkCommand='pip install agent-eval-sdk';
+const sdkCommand='python -m pip install "git+https://github.com/NeoSongNB/AI_Test_System.git@a12f35623fde296240feb46e372e82be82cb6c3c#subdirectory=sdk/python"';
 const currentAgent=()=>agents[activeAgent];
-const guideText=()=>{let a=currentAgent();return '请按照项目 B 的通用 Agent 接入规范，为当前项目接入 Python SDK。\nAgent ID：'+a.id+'\n1. 安装 SDK（包名待发布确认），配置平台地址及有权限的凭据。\n2. 初始化客户端，在关键函数添加装饰器，配置敏感数据保护。\n3. 执行一次 Agent 并确认 Trace 上报。\n4. 若需要主动评测，再适配执行入口及上下文传递，并验证执行结果与 Trace 关联。\n请先展示代码改动，等待用户审核。不要将凭据写进代码。';};
+function guideText(){
+  const agent=currentAgent();
+  return [
+    '请在当前 Python Agent 项目接入项目 B 的 Trace SDK。先检查依赖文件、Agent 入口和服务生命周期。',
+    'Agent ID 为 '+agent.id+'，Agent 版本为 '+agent.version+'。',
+    '1. 在 Agent 的 Python 环境执行以下命令，并按项目原有方式声明依赖。',
+    sdkCommand,
+    '2. 从 project_b_agent_sdk 导入 Client，每个服务进程复用一个实例。读取 PROJECT_B_TRACE_ENDPOINT 和 PROJECT_B_TRACE_API_KEY，由运行环境注入凭据。配置缺失时使用 enabled=False。保留输入、输出和异常详情的默认关闭状态。',
+    '3. 在 Agent 入口添加 @client.trace("run_agent", "agent")，按需给关键工具、检索或工作流函数加埋点。保留函数签名、同步或异步行为、返回值及异常传播。',
+    '4. 若收到评测平台的 X-Project-B-Run-Id、X-Project-B-Trial-Id、X-Project-B-Trace-Id 请求头，在被埋点的调用外使用 client.trace_context_from_headers(request.headers)。Run 与 Trial 成对传入。',
+    '5. 展示代码改动供审核。审核后用本地 Mock 或指定测试 Collector 运行一次无模型调用的样例，flush 后检查 Trace 的 Agent ID、根 Span、子 Span 及完整状态，并在服务关闭时调用 client.close()。',
+    '完整接入说明 https://github.com/NeoSongNB/AI_Test_System/blob/main/sdk/python/docs/ai-integration.md'
+  ].join('\n');
+}
 function copyText(value){if(navigator.clipboard?.writeText){navigator.clipboard.writeText(value).then(()=>toast('已复制')).catch(()=>showCopy(value));}else showCopy(value);}
 function showCopy(value){modal('复制内容','<p class="sub">请选择下方内容并复制。</p><textarea id="copyFallback" readonly rows="7">'+esc(value)+'</textarea>','close','关闭');q('#copyFallback').select();}
 function envLabel(e=executionEnv){return e.mode==='托管沙箱（规划）'?e.profile+'（规划）':'外部运行环境'+(e.isolated?' · 独立会话':'');}
@@ -52,8 +65,8 @@ function caseJSON(c){return {id:c.id,input:c.input,context:c.context,environment
 function caseCards(c){let j=caseJSON(c);return '<div class="grid two">'+Object.entries(j).map(([k,v])=>field(esc(k),typeof v==='object'?'<pre>'+esc(JSON.stringify(v,null,2))+'</pre>':'<textarea data-field="'+k+'">'+esc(v)+'</textarea>')).join('')+'</div>'}
 function agent(){let a=currentAgent();return head('CONNECTIONS','Agent 接入中心','接入你的 Agent，开始采集执行数据。',btn('＋ 接入 Agent','newagent','primary'))+
 '<section class="card section connect-quick"><div class="cardhead"><div><h2>快速接入</h2><p class="sub">当前接入对象：'+esc(a.name)+' · 无需了解底层 HTTP 协议。</p></div>'+badge('blue','Python SDK')+'</div>'+
-'<div class="connect-step"><div class="connect-icon">1</div><div class="connect-copy"><h3>安装 SDK</h3><p class="sub">在你的 Agent 项目中安装 Python SDK</p><code class="install-code">'+sdkCommand+'</code><p class="muted" style="margin-top:5px">示例安装命令 · 包名及发布地址待确认</p></div>'+btn('复制命令','copysdk')+'</div>'+
-'<div class="connect-step"><div class="connect-icon">2</div><div class="connect-copy"><h3>使用 AI 完成接入</h3><p class="sub">让编程 AI 根据接入 Skill 配置 SDK、添加埋点，审核代码后运行。</p></div>'+btn('复制接入说明','copyguide')+'</div>'+
+'<div class="connect-step"><div class="connect-icon">1</div><div class="connect-copy"><h3>安装 SDK</h3><p class="sub">在你的 Agent 项目中安装 Python SDK</p><code class="install-code">'+esc(sdkCommand)+'</code><p class="muted" style="margin-top:5px">GitHub 固定版本 0.1.0 · 需要 Git</p></div>'+btn('复制命令','copysdk')+'</div>'+
+'<div class="connect-step"><div class="connect-icon">2</div><div class="connect-copy"><h3>使用 AI 完成接入</h3><p class="sub">把说明交给编程 AI 配置 SDK 和添加埋点，审核代码后运行。</p></div>'+btn('复制接入说明','copyguide')+'</div>'+
 '<div class="connect-step"><div class="connect-icon">3</div><div class="connect-copy"><h3>验证接入</h3><p class="sub">运行 Agent，等待首条 Trace 上报，确认采集正常。</p></div>'+badge(a.trace?'pass':'unknown',a.trace?'示例已验证':'等待数据')+'</div></section>'+
 '<div class="cardhead agent-listhead"><div><h2>已接入的 Agent <span class="muted">('+agents.length+')</span></h2><p class="sub">管理接入状态与主动评测能力。</p></div></div><div class="agent-list">'+agents.map((x,i)=>'<section class="card agent-entry"><div class="agent-line"><div class="agent-avatar" aria-hidden="true">◈</div><div class="connect-copy"><h2>'+esc(x.name)+'</h2><p class="sub">v'+esc(x.version)+' · Python SDK'+(x.id==='demo-agent'?' · 模拟数据':'')+'</p></div>'+badge(!x.enabled?'unknown':x.trace?'pass':'unknown',!x.enabled?'已停用':x.trace?'已接入':'待验证')+'</div><div class="agent-status"><div><span class="muted">Trace 采集</span><div class="status-line">'+badge(x.enabled&&x.trace?'pass':'unknown',!x.enabled?'已停用':x.trace?'正常（模拟）':'等待数据')+'</div></div><div><span class="muted">主动评测能力</span><div class="status-line">'+badge(x.enabled&&x.ready?'pass':'unknown',!x.enabled?'已停用':x.ready?'已就绪（模拟）':x.endpoint?'已配置 · 待验证':'未配置')+'</div></div></div><div class="actions agent-actions"><button data-action="selectagent:'+i+'">'+(i===activeAgent?'当前接入对象':'选择此 Agent')+'</button><button data-action="verifyagent:'+i+'">验证接入</button><button data-action="agentconfig:'+i+'">高级设置</button><button data-action="toggleagent:'+i+'">'+(x.enabled?'停用':'启用')+'</button>'+(x.trace?'<button class="link" data-page="trace">查看示例 Trace →</button>':'')+'</div></section>').join('')+'</div><p class="muted" style="margin-top:14px">本地原型 · 接入、验证和数据上报均为演示，未连接真实服务。</p>';}
 

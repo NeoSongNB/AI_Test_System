@@ -2,6 +2,16 @@
 
 用 `@client.trace()` 采集 Python 函数的执行信息，并将已完成的 Span 后台上报到 Trace Collector。SDK 可以独立安装，支持 Python 3.10+，运行时仅依赖标准库。
 
+## 在其他 Agent 项目中安装
+
+在 Agent 项目的 Python 环境中执行以下命令。需要 Git，命令从 GitHub 安装固定版本 `0.1.0`。PyPI 发布待完成。
+
+```bash
+python -m pip install "git+https://github.com/NeoSongNB/AI_Test_System.git@a12f35623fde296240feb46e372e82be82cb6c3c#subdirectory=sdk/python"
+```
+
+可将 [给编程 AI 的接入说明](docs/ai-integration.md) 整段复制到 Agent 仓库的编程 AI 对话中。
+
 ## 安装并运行本地示例
 
 在项目 B 仓库根目录执行。先为两个终端设置同一个本地测试用环境变量 `PROJECT_B_TRACE_API_KEY`。
