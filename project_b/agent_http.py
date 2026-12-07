@@ -146,7 +146,7 @@ class HttpResponse:
 
 
 class AgentTransport:
-    def __init__(self, config, secret, deadline):
+    def __init__(self, config, secret, deadline, trace_headers=None):
         self.origin = base_url(config["base_url"])
         self.deadline = deadline
         self.timeout = config["timeout"]["request_timeout_ms"] / 1000
@@ -158,6 +158,8 @@ class AgentTransport:
             self.headers[auth["header"]] = secret
         self.last_status = None
         self.elapsed_ms = 0
+
+        self.headers.update(trace_headers or {})
 
     def request(self, method, path, body=None, fmt="json"):
         self.last_status = None

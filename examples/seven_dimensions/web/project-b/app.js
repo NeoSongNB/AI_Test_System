@@ -17,6 +17,7 @@ const views = {
   agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
   catalog: ["Case 中心", "构建用例、审核执行样本，并发布可复用的评测集。"],
   history: ["运行历史", "按套题查看每次评测使用的规则与执行状态。"],
+  trace: ["Trace 中心", ""],
   versions: ["规则版本", "查看当前生效版本、候选规则及其验证依据。"],
 };
 const dimensions = {
@@ -95,7 +96,7 @@ async function api(path, payload, key, method = payload === undefined ? "GET" : 
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
     const details = data?.error?.details;
-    throw new RequestError(data?.error?.message || `服务返回 ${response.status}。`, details?.reasons || details?.violations?.map(v => `${v.case_id || ""} ${v.path}: ${v.message}`) || []);
+    throw new RequestError(data?.error?.message || `服务返回 ${response.status}。`, details?.reasons || details?.violations?.map(v => `${v.case_id || ""} ${v.path}: ${v.message}`) || (details?.path ? [details.path] : []));
   }
   return data;
 }
@@ -143,6 +144,7 @@ async function action(work, options = {}) {
   } finally {
     state.busy = false;
     render();
+    window.dispatchEvent(new Event("project-b-ready"));
     if (succeeded && options.focus && !$(options.focus).closest("[hidden]")) {
       $(options.focus).focus({ preventScroll: true });
       $(options.focus).scrollIntoView({ block: "nearest" });
@@ -160,14 +162,17 @@ function renderNavigation() {
   const [title, description] = views[state.view];
   $("page-title").textContent = title;
   $("page-description").textContent = description;
+  $("page-description").hidden = !description;
   $("intro-actions").hidden = state.view !== "workbench";
   $("import-open").hidden = state.view !== "workbench";
+  $("suite-picker").hidden = state.view === "trace";
   for (const link of document.querySelectorAll("[data-view]")) {
     const selected = link.dataset.view === state.view;
     if (selected) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
     $(`view-${link.dataset.view}`).hidden = !selected;
   }
+  window.dispatchEvent(new Event("project-b-route"));
 }
 
 function syncControls() {
@@ -466,11 +471,12 @@ function formatValue(value, kind) {
 function renderCheck(check, attempt, index, evaluated) {
   const evidenceSource = ref => {
     const root = String(ref).replace(/^\$\.?/,"").split(/[:.\[]/)[0];
-    return {trace:"执行轨迹",output:"执行输出",turn:"多轮记录",turns:"多轮记录",metrics:"执行指标",business_state:"业务状态",artifacts:"产物",execution:"执行状态",judge:"裁判",error:"异常",observation:"观测标记"}[root] || "记录字段";
+    return {trace:"执行轨迹",trace_spans:"SDK Span",output:"执行输出",turn:"多轮记录",turns:"多轮记录",metrics:"执行指标",business_state:"业务状态",artifacts:"产物",execution:"执行状态",judge:"裁判",error:"异常",observation:"观测标记"}[root] || "记录字段";
   };
   const refs = (check.evidence || []).map((item) => `
     <details class="payload-details evidence-ref" data-attempt="${index}" data-ref="${e(item.ref)}" data-evidence-state="${e(item.state)}">
       <summary><code>${e(item.ref)}</code> · ${e(evidenceSource(item.ref))} · ${e(item.state === "observed" ? "已观测" : observationLabels[item.state] || "无法核实")}</summary><pre class="json-display"></pre>
+      ${item.span_ref ? `<a class="text-link evidence-span" href="${e(traceHref(item.span_ref))}">定位 Span</a>` : ""}
       ${item.trace_event_id ? `<button type="button" class="text-button evidence-jump" data-explanation-action="jump-trace" data-event-id="${e(item.trace_event_id)}" data-check-id="${e(check.check_id)}">跳到轨迹 #${e(item.trace_seq)}</button>` : ""}
     </details>`).join("");
   const kind = check.target?.kind;
@@ -517,6 +523,7 @@ function renderExecution(attempt) {
   const values = [["执行状态",label(execution.status)], ["任务",attempt.source_task_id], ["HTTP 状态",execution.http_status], ["外部状态",execution.external_status], ["会话",attempt.session_id], ["整次执行耗时 (ms)",execution.elapsed_ms], ["HTTP 请求耗时 (ms)",execution.http_elapsed_ms], ["Agent 自报耗时 (ms)",metric.agent_elapsed_ms], ["Agent Token",metric.agent_tokens], ["Agent 费用",metric.agent_cost]];
   return `<section class="execution-readable"><h3>执行记录 · 第 ${e((attempt.repeat_index ?? 0)+1)} 次</h3><dl class="execution-facts">${values.map(([key,value])=>`<div><dt>${e(key)}</dt><dd>${e(value == null ? "未提供" : value)}</dd></div>`).join("")}</dl>
     ${execution.error || attempt.evaluation_error || Object.keys(attempt.evidence_issues || {}).length ? `<details class="payload-details" open><summary>执行或证据异常</summary><pre class="json-display">${e(JSON.stringify({error:execution.error,evaluation_error:attempt.evaluation_error,evidence_issues:attempt.evidence_issues},null,2))}</pre></details>` : ""}
+    ${attempt.trace_refs?.length ? `<div class="toolbar trace-actions">${attempt.trace_refs.map(ref => `<a class="text-link" href="${e(traceHref({ ...ref, snapshot_id: attempt.trace_snapshot_id }))}">第 ${e(ref.turn_index + 1)} 轮 Trace</a>`).join("")}</div>` : ""}
     ${turnEvidence(attempt)}<details class="payload-details"><summary>最终输出</summary><pre class="json-display">${e(attempt.observation?.input_output === false ? "未采集有效输出" : JSON.stringify(attempt.output,null,2) ?? "未提供")}</pre></details></section>`;
 }
 
@@ -1497,6 +1504,7 @@ $("run-form").addEventListener("submit", (event) => {
     let path = context.publishedOnly ? "/case-center/runs" : "/runs";
     if (context.report) {
       path += "/" + escId(context.report.run_id) + "/rescore";
+      if (context.traceSnapshots) payload.trace_snapshots = context.traceSnapshots;
       const value = $("run-scoring").value.trim();
       if (value) {
         try { payload.scoring = JSON.parse(value); }
@@ -1543,7 +1551,7 @@ $("run-form").addEventListener("submit", (event) => {
 });
 
 function fromHash() {
-  const view = location.hash.slice(1);
+  const view = location.hash.slice(1).split("?")[0];
   if (Object.hasOwn(views, view)) state.view = view;
   else if (!view) state.view = "workbench";
   renderNavigation();
@@ -1556,5 +1564,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
 }
 window.addEventListener("hashchange", fromHash);
 window.addEventListener("popstate", fromHash);
-fromHash();
-action(loadInitial, { retry: true });
+window.addEventListener("DOMContentLoaded", async () => {
+  state.view = Object.hasOwn(views, location.hash.slice(1).split("?")[0]) ? location.hash.slice(1).split("?")[0] : "workbench";
+  await action(loadInitial, { retry: true });
+});

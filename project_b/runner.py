@@ -58,7 +58,7 @@ def agent_input(case, value, session_id, history):
             "turn": {"input": value}, "session_id": session_id, "history": history}
 
 
-def execute_case(plan, case, suite, config, secret, submitted):
+def execute_case(plan, case, suite, config, secret, submitted, capture=None):
     session_id = uuid4().hex
     start = monotonic()
     started_at = now()
@@ -70,7 +70,9 @@ def execute_case(plan, case, suite, config, secret, submitted):
             break
         started_turn = monotonic()
         context = agent_input(case, value, session_id, history)
-        adapter = ADAPTERS[config["adapter_type"]](config, secret, deadline, lambda identity: submitted(index, identity))
+        trace_headers = capture.headers(index) if capture else None
+        adapter = ADAPTERS[config["adapter_type"]](config, secret, deadline, lambda identity: submitted(index, identity),
+                                                   trace_headers)
         try:
             prepared = adapter.prepare(context)
             submission = adapter.submit(prepared)
@@ -78,6 +80,8 @@ def execute_case(plan, case, suite, config, secret, submitted):
             result = adapter.collect(response)
         except AgentError as exc:
             result = ExecutionResult(error=exc)
+        if capture:
+            capture.collect(trace_headers, result)
         output = None if result.output is MISSING else result.output
         turn = {"turn_index": index, "input": value, "output": output,
                 "elapsed_ms": round((monotonic() - started_turn) * 1000),
@@ -125,5 +129,5 @@ def execute_case(plan, case, suite, config, secret, submitted):
            "business_state": None if final.business_state is MISSING else final.business_state,
            "observation": observation, "execution": execution}
     record = normalize_record(raw, case, suite, None, MODE, plan["repeat_index"])
-    return {**record, "run_id": plan["run_id"], "session_id": session_id,
-            "answer": final.answer, "evidence_issues": issues}
+    record.update(run_id=plan["run_id"], session_id=session_id, answer=final.answer, evidence_issues=issues)
+    return capture.freeze(record) if capture else record

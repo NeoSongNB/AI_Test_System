@@ -83,3 +83,10 @@ Bearer 认证使用 `{"type":"bearer_env","secret_ref":"PROJECT_B_AGENT_SECRET_S
 5. 从报告工具下载 JSON 或打开 HTML。纠正 Agent 后再次执行，通过「历史对比」查看可比运行差异。配置修改保存为新版本，历史快照保留原运行所用信息。
 
 购物演示复用 Project 10 的 `shopping_001` 至 `shopping_006`，保持原题 ID、输入及 expected。转换后的断言基于原题的最终状态、商品、数量、写入前置条件及工具记录。真实服务需要提供与该 Suite 对应的测试环境和观测证据。 [原始购物评测说明](https://github.com/NeoSongNB/AI_Test_System/tree/df6f63e/examples/shopping_eval) · [第二阶段验收记录](phase2-verification.md)
+
+
+## 使用正式 Trace Collector
+
+将上报地址设为评测工作台的 `POST /api/v1/traces`。平台侧以 `PROJECT_B_TRACE_KEY_REFS` 指定 Agent ID 到专用密钥环境变量名的映射。SDK 使用与工作台注册时一致的 `agent_id`。在 Agent 业务入口调用 `client.trace_context_from_headers(request.headers)`。异步任务应在提交阶段保存原始关联头，并在 worker 的埋点入口绑定头部作用域。
+
+工作台在一次 Trial 中为不同调用轮次生成独立的 Trace ID。保留业务响应里的结果及已有证据映射；SDK 后台上报独立于业务响应。接受联调后，可在 Trace 中心筛选 Agent 与 Trial，并在报告中定位 Rubric 使用的快照和 Span。 [配置与本地示例](../sdk/python/README.md#连接正式工作台)

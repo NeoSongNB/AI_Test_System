@@ -66,3 +66,14 @@ flowchart LR
 工作台使用 Python 标准库、原生前端和本地 JSON 文件。第二阶段验收使用独立本地 HTTP Mock。 [第二阶段验收记录](phase2-verification.md)
 
 [API 契约](api-contract.md) · [核心数据结构](data-model.md)
+
+
+## Trace 采集、存储与查看
+
+`trace_protocol.py` 复用 SDK v1 的运行时校验，负责按 Agent 鉴权、限流、严格 JSON 读取及上传前脱敏。`trace_store.py` 以事务写入 `traces.sqlite3`，维护关联、Span、批次与快照。`trace_api.py` 为工作台提供组合筛选、详情、导入导出。`web/project-b/trace.js` 渲染实际 API 数据，并通过 URL 恢复证据版本与选中节点。
+
+Runner 先保存 Trial 和本轮 Trace ID，再通过 v1 请求头调用 Agent。同步及异步 Adapter 沿用原业务响应映射。异步 Agent 应在提交阶段捕获请求头，并在执行任务中绑定 SDK 上下文。SDK Collector 可在执行期间独立持久化 Span。已配置 SDK 凭据的 Trial 在业务执行后最多额外等待约 650 ms；随后原子固定快照并把评测用记录交给 Evaluator。迟到事件仍归到原 Trace，最新页会反映变化，历史报告按照快照读取。
+
+旧事件和 SDK Span 各自保留标识与来源。Adapter 的 HTTP 业务输出及明确映射的指标继续作为执行记录。Evaluator 对旧规则优先使用已映射的对应类型事件，新断言可直接引用 `trace_spans`。文件可以由操作者关联到同 Agent 的已有 Trial，导入证据在历史和新评测快照中均不参与评分。
+
+当前运行方式为同源回环工作台。Collector 另外校验每个 Agent 的专用凭据。数据目录已有进程级写入锁，SQLite 使用 WAL 与完整同步写入。部署到其他环境时需为远程 Agent 单独提供受控 HTTPS Collector 入口。 [Trace 规格](trace-center-spec.md)

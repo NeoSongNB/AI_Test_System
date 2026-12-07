@@ -33,6 +33,7 @@ class ExecutionResult:
     output: object = MISSING
     answer: str | None = None
     trace: list | None = None
+    raw_trace: object = MISSING
     metrics: dict = field(default_factory=dict)
     artifacts: list | None = None
     business_state: object = MISSING
@@ -41,11 +42,11 @@ class ExecutionResult:
 
 
 class BaseAgentAdapter(ABC):
-    def __init__(self, config, secret, deadline, submitted):
+    def __init__(self, config, secret, deadline, submitted, trace_headers=None):
         self.config = config
         self.secret = secret
         self.deadline = deadline
-        self.transport = AgentTransport(config, secret, deadline)
+        self.transport = AgentTransport(config, secret, deadline, trace_headers)
         self.submitted = submitted
         self.task_id = None
         self.external_status = None
@@ -112,6 +113,12 @@ class BaseAgentAdapter(ABC):
         trace = self.optional(data, options.get("trace_path"), lambda value: map_trace(value, options),
                               "trace", result)
         result.trace = None if trace is MISSING else trace
+        if result.trace is not None and options.get("trace_mapping"):
+            try:
+                result.raw_trace = json_value(extract(data, options.get("trace_path")), 256 * 1024, "raw_trace")
+            except ApiError:
+                result.issues["raw_trace"] = "原始轨迹超出 256 KiB，已保留映射后的事件。"
+
         artifacts = self.optional(data, options.get("artifacts_path"), normalize_artifacts, "artifacts", result)
         result.artifacts = None if artifacts is MISSING else artifacts
         result.business_state = self.optional(data, options.get("business_state_path"),

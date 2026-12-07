@@ -91,7 +91,8 @@ def auth_config(value):
     header = "X-API-Key" if header is None else header
     if (not isinstance(header, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,63}", header)
             or header.lower() in {"host", "connection", "content-type", "content-length", "transfer-encoding",
-                                  "accept", "accept-encoding", "trailer", "te", "upgrade", "expect", "proxy-authorization"}):
+                                  "accept", "accept-encoding", "trailer", "te", "upgrade", "expect", "proxy-authorization",
+                                  "x-project-b-run-id", "x-project-b-trial-id", "x-project-b-trace-id"}):
         raise invalid("API Key 请求头名称无效。")
     return {"type": kind, "secret_ref": ref, "header": header}
 

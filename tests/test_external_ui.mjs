@@ -484,18 +484,150 @@ async function verifyCaseCenter(url, syncAgent) {
   return report.run_id;
 }
 
+async function verifyRealTrace(workbench, demoPort) {
+  const traceAgent = {
+    agent_id: "trace-demo-sync", name: "Trace SDK Browser Demo", adapter_type: "sync_http",
+    base_url: "http://127.0.0.1:" + demoPort, session_mode: "stateless",
+    request: { path: "/sync", input_mapping: { message: "turn.input.message" } },
+    response: { output_path: "$.output", evidence: { trace_path: "$.observation.trace" } },
+  };
+  const suite = {
+    suite_id: "trace-browser", title: "Trace Browser", cases: [{
+      case_id: "shopping-trace", title: "购物检索", input: { message: "查询" },
+      checks: [{ check_id: "node-rubric", dimension: "retrieval", type: "equals",
+        required: true, source: "trace_spans[0].name", expected: "没有记录的名称" }],
+    }],
+  };
+  await click('[data-view="agents"]');
+  await register(traceAgent);
+  const suitePath = join(output, "trace-suite.json");
+  await writeFile(suitePath, JSON.stringify(suite));
+  await click('[data-view="workbench"]');
+  await click("#import-open");
+  await selectFile("#import-file", suitePath);
+  await waitFor(async () => (await readText("#import-preview")).includes("说明完整性提示"), "Trace suite preview");
+  await click("#import-submit");
+  await waitFor(() => evaluate("!document.querySelector('#import-dialog').open"), "Trace suite saved");
+  await click("#run-active");
+  await change("#run-mode", "external_http");
+  await change("#run-agent", traceAgent.agent_id);
+  await waitFor(() => evaluate("document.querySelector('#run-agent-version').value === '1'"), "Trace Agent version");
+  await change("#run-suite-id", suite.suite_id);
+  await change("#run-suite-version", "1");
+  await click("#run-submit");
+  await waitFor(() => evaluate("!document.querySelector('#run-dialog').open && !document.querySelector('#report-link').closest('[hidden]')"), "SDK evaluation report");
+  const report = await fetch(await evaluate("document.querySelector('#report-json').href")).then(res => res.json());
+  assert.equal(report.agent.agent_id, traceAgent.agent_id);
+  assert.equal(report.summary.judge.calls, 0);
+  const row = report.cases[0];
+  const ref = row.trace_refs[0];
+  assert.equal(row.trace_collection_status, "complete");
+  assert.equal(row.trace_spans.length, 4);
+  await click('[data-action="case"][data-id="shopping-trace"]');
+  await click('[aria-controls="dimension-detail-retrieval"]');
+  await click('[data-check-id="node-rubric"] .evidence-ref summary');
+  await click('[data-check-id="node-rubric"] .evidence-span');
+  await waitFor(() => evaluate("Boolean(document.querySelector('#trace-span-content .trace-field'))"), "Rubric Span field");
+  const url = await evaluate("location.href");
+  assert.match(url, /snapshot_id=/);
+  assert.match(url, /span_id=/);
+  assert.ok((await readText("#trace-span-content")).includes(row.trace_spans[0].name));
+  const original = await evaluate("document.querySelector('#trace-selected-name').textContent");
+  await call("Page.reload");
+  await waitFor(async () => (await readText("#trace-selected-name")) === original, "refreshed Span location");
+  await click('[data-trace-view-mode="timeline"]');
+  assert.equal(await evaluate("document.querySelectorAll('.trace-waterfall').length"), 4);
+  const bars = await evaluate("Object.fromEntries([...document.querySelectorAll('.trace-waterfall i')].map(el=>[el.closest('button').querySelector('strong').textContent,[parseFloat(el.style.getPropertyValue('--left')),parseFloat(el.style.getPropertyValue('--width'))]]))");
+  const [search, inventory, format] = ["查找商品目录", "检查库存", "整理回复"].map(name => bars[name]);
+  assert.ok(search[0] < inventory[0] + inventory[1] && inventory[0] < search[0] + search[1]);
+  assert.ok(format[0] >= Math.max(search[0]+search[1],inventory[0]+inventory[1])-0.001);
+  assert.match(await readText("#trace-span-rows"), /历史事件/);
+  await click('[data-trace-view-mode="tree"]');
+  const parent = await evaluate("document.querySelector('[data-trace-toggle]').dataset.traceToggle");
+  await click('[data-trace-toggle="' + parent + '"]');
+  assert.equal(await evaluate("document.querySelectorAll('[data-trace-span]').length"), 2);
+  await click('[data-trace-toggle="' + parent + '"]');
+  await click('[data-span-tab="json"]');
+  assert.match(await readText("#trace-span-content"), /"span_id"/);
+  await call("Emulation.setDeviceMetricsOverride", { width:390, height:850, deviceScaleFactor:1, mobile:false });
+  const mobile = await evaluate("({ viewport:document.documentElement.clientWidth, width:document.documentElement.scrollWidth })");
+  assert.ok(mobile.width <= mobile.viewport, JSON.stringify(mobile));
+  await call("Emulation.clearDeviceMetricsOverride");
+  const detailImage = await call("Page.captureScreenshot", { format:"png", captureBeyondViewport:false });
+  await writeFile(join(output, "trace-detail.png"), Buffer.from(detailImage.data, "base64"));
+
+  await click('#trace-detail-header a[href*="trial_id"]');
+  await waitFor(() => visible("#evidence-panel"), "return to Trial");
+  await click('[data-view="trace"]');
+  await change('#trace-filters [name="agent_id"]', traceAgent.agent_id);
+  await change('#trace-filters [name="source"]', "sdk");
+  await click('#trace-filters [type="submit"]');
+  await waitFor(async () => (await readText("#trace-page-range")).endsWith("/ 1"), "combined Trace filters");
+  assert.match(await readText("#trace-list-rows"), /SDK \/ HTTP/);
+  const screen = await call("Page.captureScreenshot", { format:"png", captureBeyondViewport:false });
+  await writeFile(join(output, "trace-list.png"), Buffer.from(screen.data, "base64"));
+
+  const latest = workbench + "/api/v1/traces/" + traceAgent.agent_id + "/" + ref.trace_id;
+  const exported = await fetch(latest + "/export").then(res => res.json());
+  assert.equal(exported.spans.length, 5);
+  assert.equal(exported.evidence.length >= 2, true);
+  await call("Browser.setDownloadBehavior", { behavior:"allow", downloadPath:output });
+  await click('#trace-list-rows a[download]');
+  await waitFor(() => existsSync(join(output, "export.json")) || existsSync(join(output, "export")), "browser Trace export");
+  const importPath = join(output, "trace-import.json");
+  await writeFile(importPath, JSON.stringify(exported));
+  await click('[data-trace-command="import"]');
+  const invalidPath = join(output, "trace-invalid.json");
+  await writeFile(invalidPath, '{"trace":[{"seq":"invalid"}]}');
+  await selectFile("#trace-import-file", invalidPath);
+  await click("#trace-import-check");
+  await waitFor(async () => (await readText("#trace-import-error")).includes("trace[0]"), "import validation path");
+  await selectFile("#trace-import-file", importPath);
+  await click("#trace-import-check");
+  await waitFor(() => visible("#trace-import-submit"), "import preview");
+  assert.match(await readText("#trace-import-preview"), /可导入/);
+  await click("#trace-import-submit");
+  await waitFor(() => evaluate("!document.querySelector('#trace-import-dialog').open"), "Trace file imported");
+  await click("#trace-clear");
+  await change('#trace-filters [name="source"]', "import");
+  await click('#trace-filters [type="submit"]');
+  await waitFor(async () => (await readText("#trace-list-rows")).includes("imported"), "imported Trace list");
+  assert.match(await readText("#trace-list-rows"), /导入/);
+  for (const number of [1, 2]) {
+    const response = await fetch("http://127.0.0.1:" + demoPort + "/sync", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({message:"Online " + number}),
+    });
+    assert.equal(response.status, 200);
+  }
+  await click("#trace-clear");
+  await click("#trace-next");
+  await waitFor(async () => (await readText("#trace-page-range")).startsWith("21"), "Trace second page");
+  return { run:report.run_id, ref, latest, url };
+}
+
+async function selectFile(selector, path) {
+  const tree = await call("DOM.getDocument");
+  const input = await call("DOM.querySelector", { nodeId:tree.root.nodeId, selector });
+  await call("DOM.setFileInputFiles", { nodeId:input.nodeId, files:[path] });
+}
+
 try {
   await mkdir(output, { recursive: true });
   assert.ok(!existsSync(join(dataRoot, "runs")), "Pass a new verification output directory");
   const mock = await start("examples/mock_agents/shopping_agent_server.py", ["--port", "0"]);
   const port = new URL(mock.url).port;
   await new Promise(resolve => localModel.listen(0, "127.0.0.1", resolve));
-  const workbench = await start("examples/seven_dimensions/server.py", ["--port", "0", "--project-b-data", dataRoot], {
+  const traceEnv = {
     PROJECT_B_CASE_GENERATOR_BASE_URL: "http://127.0.0.1:" + localModel.address().port + "/v1",
     PROJECT_B_CASE_GENERATOR_API_KEY: "test-config-local-only",
     PROJECT_B_CASE_GENERATOR_MODEL: "case-center-local-mock",
     PROJECT_B_CASE_GENERATOR_API: "chat_completions",
-  });
+    PROJECT_B_TRACE_KEY_REFS: JSON.stringify({"trace-demo-sync":"PROJECT_B_TRACE_DEMO_SYNC","trace-demo-async":"PROJECT_B_TRACE_DEMO_ASYNC"}),
+    PROJECT_B_TRACE_DEMO_SYNC: randomUUID(),
+    PROJECT_B_TRACE_DEMO_ASYNC: randomUUID(),
+  };
+  const workbench = await start("examples/seven_dimensions/server.py", ["--port", "0", "--project-b-data", dataRoot], traceEnv);
+  const traceDemo = await start("examples/mock_agents/trace_agent_server.py", ["--collector", workbench.url], traceEnv);
   await connectBrowser();
   socket.addEventListener("message", ({ data }) => {
     const event = JSON.parse(data);
@@ -557,9 +689,11 @@ try {
   const before = await digests();
   const tasks = JSON.parse(await readFile(artifact(asyncRun, "external-tasks.json"), "utf8"));
   assert.equal(new Set(tasks.map((task) => task.task_id)).size, 12);
+  const sdkTrace = await verifyRealTrace(workbench.url, new URL(traceDemo.url).port);
+  const traceBeforeRestart = await fetch(sdkTrace.latest).then(res => res.json());
   await stop(workbench.child);
   const restarted = await start("examples/seven_dimensions/server.py",
-    ["--port", new URL(workbench.url).port, "--project-b-data", dataRoot]);
+    ["--port", new URL(workbench.url).port, "--project-b-data", dataRoot], traceEnv);
   await show(restarted.url + "/#history");
   await change("#suite-select", "shopping-project10@1");
   for (const id of [syncRun, asyncRun, centerRun]) {
@@ -575,8 +709,12 @@ try {
   await click('[data-center-tab="mining"]');
   await change("#center-status-filter", "approved");
   await waitFor(async () => (await readText("#center-candidate-table")).includes("浏览器创建 Case"), "reopened approved candidate");
+  assert.deepEqual(await fetch(sdkTrace.latest).then(res => res.json()), traceBeforeRestart);
+  await show(sdkTrace.url);
+  await waitFor(() => evaluate("Boolean(document.querySelector('#trace-span-content .trace-field'))"), "Span reopened after restart");
   await verifyTrajectoryStates(restarted.url);
   const result = { sync_run_id: syncRun, async_run_id: asyncRun, shopping_run_ids: [syncRun, asyncRun],
+    sdk_trace_run_id: sdkTrace.run, trace_id: sdkTrace.ref.trace_id,
     case_center_run_id: centerRun, mock_generation_batch_sizes: modelRequests,
     sync_cases: 6, async_cases: 6, async_attempts: 12, restart_reopened_all: true, sha256_unchanged: true };
   await writeFile(join(output, "summary.json"), JSON.stringify(result, null, 2) + "\n");

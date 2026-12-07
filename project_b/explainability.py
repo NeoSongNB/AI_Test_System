@@ -130,7 +130,8 @@ def resolve(record, reference):
         event = next((event for event in record.get("trace", []) if event["id"] == reference[6:]), MISSING)
         if event is MISSING:
             return {"state": "missing" if "trace" in record else "unavailable"}
-        return {**value_state(event, preview=True), "trace_event_id": event["id"], "trace_seq": event["seq"]}
+        return {**value_state(event, preview=True), "trace_event_id": event["id"], "trace_seq": event["seq"],
+                "span_ref": record.get("trace_event_refs", {}).get(event["id"])}
     try:
         parts = path_parts(reference)
         if not parts:
@@ -147,6 +148,14 @@ def resolve(record, reference):
             event = get_value(record, parts[:2])
             if isinstance(event, dict):
                 result.update(trace_event_id=event.get("id"), trace_seq=event.get("seq"))
+                span_ref = record.get("trace_event_refs", {}).get(event.get("id"))
+                if span_ref:
+                    result["span_ref"] = {**span_ref, "field_path": "event" + reference.split("]", 1)[1]}
+        if parts[0] == 'trace_spans' and len(parts) > 1 and isinstance(parts[1], int):
+            span = get_value(record, parts[:2])
+            if isinstance(span, dict) and span.get('trace_ref'):
+                field = reference.split(']', 1)[1].lstrip('.')
+                result['span_ref'] = {**span['trace_ref'], 'field_path': field}
         return result
     except (ApiError, ValueError, TypeError, KeyError, IndexError):
         return {"state": "unavailable"}
@@ -195,7 +204,7 @@ def project_check(check, row, description):
             result["display_reason"] = "实际证据满足所声明的比较条件。" if passed else "实际证据不满足所声明的比较条件。"
     # Keep evidence previews lightweight; full data remains in the original row.
     result["evidence"] = [{"ref": ref, **{key: item for key, item in resolve(row, ref).items()
-                                           if key in {"state", "trace_event_id", "trace_seq"}}}
+                                           if key in {"state", "trace_event_id", "trace_seq", "span_ref"}}}
                           for ref in result["evidence_refs"]]
     return result
 

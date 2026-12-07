@@ -2,13 +2,13 @@
 
 ## 与项目 B 现有接口的兼容性
 
-工作台现有的 Agent 适配器从业务响应映射 `observation.trace`，事件结构为 `id`、`seq`、`type`、`data`。SDK 采用独立的 Trace/Span 协议和写入接口。注册 Agent、运行评测、旧记录与报告沿用现有契约。评测调度端注入 Trace 关联请求头、生产 Collector 落库及把上传的 Span 用于工作台等工作可基于本文的协议继续实现。本阶段的接口由独立 Mock 提供。 [现有工作台 API](../../../docs/api-contract.md)
+工作台现有的 Agent 适配器从业务响应映射 `observation.trace`，事件结构为 `id`、`seq`、`type`、`data`。SDK 采用独立的 Trace/Span 协议和写入接口。注册 Agent、运行评测、旧记录与报告沿用现有契约。工作台注入关联请求头，正式 Collector 使用同一协议处理持久化上报。关联上报必须匹配评测调度端预分配的 Agent、Run、Trial 和 Trace。独立 Mock 仍可用于 SDK 开发。 [现有工作台 API](../../../docs/api-contract.md)
 
 ## 请求和鉴权
 
 - 方法与路径为 `POST /api/v1/traces`。
 - `Content-Type: application/json`，请求体为 UTF-8 JSON，携带正确的 `Content-Length`。
-- `X-API-Key` 携带 Collector 授权的密钥，使用 1–1024 个 ASCII 可见字符。Mock 从环境变量 `PROJECT_B_TRACE_API_KEY` 读取，生产环境使用 HTTPS。SDK 直接请求配置的地址。
+- `X-API-Key` 携带 Collector 授权的密钥，使用 1–1024 个 ASCII 可见字符。Mock 从环境变量 `PROJECT_B_TRACE_API_KEY` 读取。正式工作台使用 `PROJECT_B_TRACE_KEY_REFS` 绑定注册 Agent 与密钥引用。远程上报使用 HTTPS。SDK 直接请求配置的地址。
 - 请求体最多 256 KiB，最多 128 条记录。每个 Span 和每个 `end` 分别计一条。单个 Span 最多 64 KiB。`Trace.metadata`、`Span.input`、`Span.output`、`Span.metadata`、`Span.error` 各自最多 12 KiB，以紧凑 UTF-8 JSON 计，单字段 JSON 嵌套最多 12 层（根深度为 0）。重复 JSON 对象键无效。
 - 请求包含 `traces` 数组，至少一项。每项是同一 Trace 的增量信封，包含一个或多个 Span、结束标记，或同时包含两者。同一批可含同一 Trace 的多项记录，也可含不同 Trace。
 
@@ -83,7 +83,7 @@ Collector 接收已结束的 Span，无需等父节点或整条 Trace 到达。�
 }
 ```
 
-`end.status` 表示根函数或显式作用域的执行结果，子节点的错误状态独立保留。`expected_span_count` 包含结束时已开始的全部 Span，包括仍在执行或入队失败的 Span。Collector 仅在已收到 `end`、去重后的 Span 数量符合预期且所有父子路径均可回溯到根时标记完整。缺 Span、缺父节点、父子循环或缺结束标记时保留为部分 Trace，允许后续数据补齐。
+`end.status` 表示根函数或显式作用域的执行结果，子节点的错误状态独立保留。`expected_span_count` 包含结束时已开始的全部 Span，包括仍在执行或入队失败的 Span。Collector 仅在已收到 `end`、去重后的 Span 数量符合预期且所有父子路径均可回溯到根时标记完整。缺 Span、缺父节点和父子循环保留为部分 Trace。正式工作台将未结束且结构正常的 Trace 标记为采集中，评测快照等待结束后仍未收到结束标记时转为部分采集。后续数据仍可补齐。
 
 ## 响应和重试
 

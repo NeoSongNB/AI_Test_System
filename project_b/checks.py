@@ -2,6 +2,7 @@
 """Evidence-based checks for submitted execution records."""
 
 from .assertions import check_value, get_value, path_parts
+from .trace_integration import sdk_events
 
 DIMENSIONS = ("result", "retrieval", "evidence", "process", "reliability", "efficiency", "security")
 STATUSES = ("fail", "unknown", "pass", "na")
@@ -17,7 +18,9 @@ def assessed(condition, passing, failing, *refs):
 
 
 def events(record, event_type):
-    return [(item["data"], f"trace:{item['id']}") for item in record["trace"] if item["type"] == event_type]
+    http = [(item['data'], f"trace:{item['id']}") for item in record['trace'] if item['type'] == event_type]
+    # SDK evidence is independently addressable by a rubric using trace_spans.
+    return http or sdk_events(record, event_type)
 
 
 def matching_documents(record, expected):
@@ -33,7 +36,10 @@ def reference_retrieved(record, case):
     refs = [ref for event, ref in events(record, "retrieval") if "documents" in event]
     if not refs:
         return evidence("unknown", "缺少召回结果。")
-    return assessed(bool(matching_documents(record, case["expected"])),
+    matches = matching_documents(record, case["expected"])
+    if not matches and not record.get("observation", {}).get("trace") and record.get("trace_spans_complete") is False:
+        return evidence("unknown", "Trace 未完整采集，无法排除未观测到的召回结果。", *refs)
+    return assessed(bool(matches),
                     "命中指定版本的参考资料。", "召回结果缺少指定版本的参考资料。", *refs)
 
 

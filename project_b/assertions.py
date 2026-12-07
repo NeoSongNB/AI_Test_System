@@ -10,7 +10,7 @@ MISSING = object()
 TYPES = {"exists", "equals", "contains", "not_contains", "lte", "gte", "length_equals", "judge"}
 PATH = re.compile(r"(?:[A-Za-z_][\w-]*|\$\B)(?:(?:\.[A-Za-z_][\w-]*)|(?:\[(?:[0-9]{1,6}|\"(?:[^\"\\]|\\.)*\"|\*)\]))*")
 TOKEN = re.compile(r"[A-Za-z_][\w-]*|\[(\d+|\"(?:[^\"\\]|\\.)*\"|\*)\]")
-RECORD_ROOTS = {"execution", "turns", "output", "trace", "metrics", "artifacts", "business_state", "observation", "error"}
+RECORD_ROOTS = {"execution", "turns", "output", "trace", "trace_spans", "metrics", "artifacts", "business_state", "observation", "error"}
 
 
 def json_value(value, limit, field):
@@ -68,6 +68,8 @@ def get_value(value, parts):
 
 def observed_parts(record, parts):
     root = parts[0]
+    if root == "trace_spans" and len(parts) == 1 and not record.get("trace_spans_complete"):
+        return MISSING
     observable = record.get("observation", {})
     if (root in {"trace", "business_state", "artifacts"} and observable.get(root) is False
             or (root == "output" or root == "turns" and record.get("source") != "external_http")
@@ -148,8 +150,10 @@ def json_equal(left, right):
 def check_value(spec, record, make_evidence):
     source, kind, target = spec["source"], spec["type"], spec["expected_value"]
     actual = observed_value(record, source)
+    parts = path_parts(source)
     if actual is MISSING:
-        parts = path_parts(source)
+        if parts[0] == 'trace_spans' and not record.get('trace_spans_complete'):
+            return make_evidence('unknown', 'Trace 未完整采集。')
         if kind == "exists" and len(parts) > 1:
             parent = observed_parts(record, parts[:-1])
             key = parts[-1]

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/project-b/styles.css">
   <script src="/project-b/app.js" defer></script>
   <script src="/project-b/case-center.js" defer></script>
+  <script src="/project-b/trace.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到工作区</a>
@@ -23,13 +24,14 @@
         <a href="#agents" data-view="agents"><span aria-hidden="true">◇</span>Agent 管理</a>
         <a href="#catalog" data-view="catalog"><span aria-hidden="true">▤</span>Case 中心</a>
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
+        <a href="#trace" data-view="trace"><span aria-hidden="true">⌁</span>Trace 中心</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
       </nav>
     </aside>
 
     <div class="workspace">
       <header class="utility-bar">
-        <div class="suite-picker">
+        <div class="suite-picker" id="suite-picker">
           <label for="suite-select">测试套题</label>
           <select id="suite-select" disabled><option>正在读取套题…</option></select>
           <button type="button" class="button secondary" id="import-open">导入套题</button>
@@ -224,6 +226,67 @@
             </section>
           </div>
         </section>
+        <section id="view-trace" aria-labelledby="page-title" hidden>
+          <p id="trace-loading" class="notice" role="status" hidden>正在读取执行证据…</p>
+          <p id="trace-error" class="notice error" role="alert" hidden></p>
+          <div id="trace-list">
+            <div id="trace-metrics" class="trace-metrics"></div>
+            <section class="panel">
+              <div class="panel-heading">
+                <h2>Trace 记录</h2>
+                <button class="button primary" type="button" data-trace-command="import">导入 Trace</button>
+              </div>
+              <form id="trace-filters" class="trace-filters">
+                <label>搜索<input name="q" type="search" placeholder="Trace ID、Case 或节点名称" maxlength="256"></label>
+                <label>Agent<input name="agent_id" maxlength="128" placeholder="Agent ID"></label>
+                <label>版本<input name="agent_version" maxlength="128" placeholder="Agent 版本"></label>
+                <label>来源<select name="source"><option value="">全部</option><option value="sdk">SDK</option><option value="http">HTTP</option><option value="import">导入</option></select></label>
+                <label>执行状态<select name="execution_status"><option value="">全部</option><option value="completed">已完成</option><option value="failed">失败</option><option value="ok">SDK 成功</option><option value="error">SDK 失败</option><option value="cancelled">已取消</option></select></label>
+                <label>采集状态<select name="collection_status"><option value="">全部</option><option value="complete">采集完整</option><option value="partial">部分采集</option><option value="missing">未采集</option><option value="collecting">采集中</option><option value="empty">已确认空轨迹</option></select></label>
+                <label>Run<input name="run_id" placeholder="Run ID" maxlength="128"></label>
+                <label>Trial<input name="trial_id" placeholder="Trial ID" maxlength="128"></label>
+                <label>Case<input name="case_id" placeholder="Case ID" maxlength="128"></label>
+                <label>Span 类型<input name="span_type" placeholder="例如 retrieval" maxlength="128"></label>
+                <label>开始时间<input name="start" type="datetime-local"></label>
+                <label>结束时间<input name="end" type="datetime-local"></label>
+                <label>排序<select name="sort"><option value="time">最新优先</option><option value="duration">耗时最长优先</option></select></label>
+                <div class="toolbar"><button class="button secondary" id="trace-clear" type="button">重置</button><button class="button primary" type="submit">筛选</button></div>
+              </form>
+              <div class="table-scroll" tabindex="0" role="region" aria-label="Trace 记录列表">
+                <table class="trace-list-table"><thead><tr>
+                  <th scope="col">Trace ID / 来源</th><th scope="col">Agent</th><th scope="col">版本</th>
+                  <th scope="col">Run / Trial</th><th scope="col">Span</th><th scope="col">执行状态</th>
+                  <th scope="col">采集状态</th><th scope="col">耗时</th><th scope="col">Token</th>
+                  <th scope="col">创建时间</th><th scope="col">操作</th>
+                </tr></thead><tbody id="trace-list-rows"></tbody></table>
+              </div>
+              <div class="trace-paging"><span id="trace-page-range"></span><button type="button" class="button secondary" id="trace-prev">上一页</button><button type="button" class="button secondary" id="trace-next">下一页</button></div>
+            </section>
+          </div>
+          <div id="trace-detail" hidden>
+            <a href="#trace" class="text-link trace-back">← Trace 列表</a>
+            <section class="panel trace-header" id="trace-detail-header"></section>
+            <div class="trace-detail-grid">
+              <section class="panel trace-call-panel">
+                <div class="panel-heading"><h2>调用轨迹</h2><div class="toolbar" id="trace-view-switch">
+                  <button type="button" class="button secondary" data-trace-view-mode="tree" aria-pressed="true">调用树</button>
+                  <button type="button" class="button secondary" data-trace-view-mode="timeline" aria-pressed="false">时间线</button>
+                </div></div>
+                <form id="trace-span-filters" class="trace-node-filters">
+                  <input name="q" type="search" aria-label="节点名称" placeholder="节点名称">
+                  <input name="type" type="search" aria-label="节点类型" placeholder="类型">
+                  <select name="status" aria-label="节点状态"><option value="">全部状态</option><option value="ok">成功</option><option value="error">失败</option><option value="cancelled">已取消</option></select>
+                </form>
+                <div id="trace-span-rows"></div>
+              </section>
+              <section class="panel trace-span-panel" aria-labelledby="trace-selected-name">
+                <div class="panel-heading"><h2 id="trace-selected-name">Span 详情</h2></div>
+                <div id="trace-span-tabs" class="toolbar" aria-label="Span 详情视图"></div>
+                <div id="trace-span-content"></div>
+              </section>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -327,6 +390,37 @@
       <p class="subtle">新任务将使用这个版本。已完成的报告保留原有结果。</p>
       <p class="dialog-error" id="activate-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close="activate-dialog">取消</button><button type="submit" class="button primary" id="activate-submit">确认启用</button></div>
+    </form>
+  </dialog>
+  <dialog id="trace-import-dialog" aria-labelledby="trace-import-title">
+    <form id="trace-import-form" class="dialog-card">
+      <div class="panel-heading"><h2 id="trace-import-title">导入 Trace</h2><button class="text-button" type="button" data-trace-close>关闭</button></div>
+      <label class="stack">JSON 文件<input id="trace-import-file" type="file" accept=".json,application/json" required></label>
+      <label class="stack">归档 Agent ID<input id="trace-import-agent" maxlength="128" placeholder="imported"></label>
+      <details><summary>关联已有 Trial（可选）</summary>
+        <label class="stack">Run ID<input id="trace-import-run" maxlength="128"></label>
+        <label class="stack">Trial ID<input id="trace-import-trial" maxlength="128"></label>
+      </details>
+      <p class="subtle">文件声明的关联仅作参考。手动关联时，归档 Agent 必须与 Trial 的 Agent 一致。</p>
+      <div id="trace-import-preview"></div>
+      <p id="trace-import-error" class="notice error" role="alert" hidden></p>
+      <div class="toolbar"><button type="submit" class="button secondary" id="trace-import-check">校验并预览</button><button type="submit" class="button primary" id="trace-import-submit" hidden>确认导入</button></div>
+    </form>
+  </dialog>
+  <dialog id="trace-raw-dialog" aria-labelledby="trace-raw-title">
+    <div class="dialog-card">
+      <div class="panel-heading"><h2 id="trace-raw-title">脱敏原始证据</h2><button class="text-button" type="button" data-trace-close>关闭</button></div>
+      <pre class="json-display" id="trace-raw-output"></pre>
+      <div class="trace-paging"><span id="trace-raw-range"></span><button class="button secondary" type="button" id="trace-raw-prev">上一页</button><button class="button secondary" type="button" id="trace-raw-next">下一页</button></div>
+    </div>
+  </dialog>
+  <dialog id="trace-rescore-dialog" aria-labelledby="trace-rescore-title">
+    <form id="trace-rescore-form" class="dialog-card">
+      <div class="panel-heading"><h2 id="trace-rescore-title">选择证据快照</h2><button class="text-button" type="button" data-trace-close>关闭</button></div>
+      <label class="stack">快照 ID<input id="trace-rescore-choice" value="latest" required maxlength="128"></label>
+      <p class="subtle">保留 latest 会为本次 Trial 的最新证据创建新快照。</p>
+      <p id="trace-rescore-error" class="notice error" role="alert" hidden></p>
+      <button class="button primary" type="submit">确认并配置重评分</button>
     </form>
   </dialog>
 </body>

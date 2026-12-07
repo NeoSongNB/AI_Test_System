@@ -12,7 +12,7 @@ from .case_center import CaseCenter, standards
 from .catalog import Catalog, suite_definition
 from .checks import DIMENSIONS, EVALUATOR_VERSION, check_definitions, evaluate, evidence
 from .data import identifier, normalize_suite, suite_metadata, text
-from .explainability import context_for, historical_context, inherit_metadata, preview_suite, project_attempt
+from .explainability import context_for, historical_context, inherit_metadata, preview_suite, project_attempt, resolve
 from .records import prepare_records
 from .judge import Judge
 from .regression import compare, compare_runs
@@ -20,6 +20,9 @@ from .reports import build_report, render_report
 from .runner import MODE as EXTERNAL_MODE, execute_case, execution_plan
 from .store import ApiError, atomic_write, conflict, create_run, fields, fingerprint, invalid, is_run_id, lock_directory, missing, now
 from .store import read_json, recover_runs, run_dir, write_json
+from .trace_integration import TrialCapture, bind_snapshot
+from .trace_protocol import CollectorAccess
+from .trace_store import TraceStore
 
 
 LOGGER = logging.getLogger(__name__)
@@ -63,6 +66,8 @@ class Backend:
         self.catalog = Catalog(root)
         self.case_center = CaseCenter(self, root)
         self.agents = AgentRegistry(root)
+        self.trace_access = CollectorAccess()
+        self.traces = TraceStore(root / "traces.sqlite3")
         self.suites = self.catalog.suites
         for workflow in self.workflows:
             self.ensure_rule_set(workflow)
@@ -307,7 +312,7 @@ class Backend:
             self.ensure_open()
             if key in self.receipts:
                 return replay(self.receipts[key], digest)
-            fields(payload, (), ("judge_profile", "judge_model", "scoring"))
+            fields(payload, (), ("judge_profile", "judge_model", "scoring", "trace_snapshots"))
             source = self.run_status(run_id)
             if source["status"] != "completed":
                 raise conflict("RUN_NOT_COMPLETED", "只能对已完成运行进行重新评分。")
@@ -322,6 +327,18 @@ class Backend:
                 version_id = source.get("rule_version_id")
                 version = self.rule_version(version_id, suite["workflow"]) if version_id else None
                 records = prepare_records(suite, version, raw, RECORD_MODE, repeat)
+            selected_snapshots = payload.get("trace_snapshots", {})
+            if not isinstance(selected_snapshots, dict):
+                raise invalid("trace_snapshots 须按 Trial ID 指定快照。")
+            trials = {record["trial_id"]: index for index, record in enumerate(records) if record.get("trial_id")}
+            for trial_id, snapshot_id in selected_snapshots.items():
+                if trial_id not in trials or not isinstance(snapshot_id, str):
+                    raise invalid("快照须属于待重评分的 Trial。")
+                snapshot = self.traces.read_snapshot(snapshot_id)
+                if snapshot["trial_id"] != trial_id:
+                    raise invalid("快照须属于待重评分的 Trial。")
+                index = trials[trial_id]
+                records[index] = bind_snapshot(records[index], snapshot)
             scoring = payload.get("scoring", {})
             if not isinstance(scoring, dict):
                 raise invalid("scoring 须为以 case_id 为键的对象。")
@@ -382,7 +399,11 @@ class Backend:
                             status["current_external_task_id"] = identity
                             write_json(path, status)
 
-                    record = execute_case(record, case, suite, *agent, submitted)
+                    config, secret = agent
+                    capture = TrialCapture(self.traces, record, config,
+                                           (*self.trace_access.secrets.values(), secret),
+                                           config['agent_id'] in self.trace_access.secrets)
+                    record = execute_case(record, case, suite, config, secret, submitted, capture)
                     with self.lock:
                         write_json(directory / "executions" / filename, record)
                     collected_records.append(record)
@@ -400,6 +421,10 @@ class Backend:
                               "dimensions": {dim: "unknown" if any(check["dimension"] == dim for check in checks) else "na"
                                              for dim in DIMENSIONS},
                               "evaluation_error": {"code": "CASE_EVALUATION_FAILED", "message": reason}}
+                if record.get("trace_snapshot_id"):
+                    for check in result["checks"]:
+                        links = [resolve(record, ref).get("span_ref") for ref in check["evidence_refs"]]
+                        check["trace_evidence_refs"] = [link for link in links if link is not None]
                 result.update(title=case["title"], input=case["input"], case_turns=case["turns"])
                 with self.lock:
                     write_json(directory / "cases" / filename, result)

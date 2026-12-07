@@ -96,3 +96,29 @@ scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rub
 | 500 | INTERNAL_ERROR，返回供定位的 error_id |
 
 [核心数据结构](data-model.md)
+
+
+## Trace 中心
+
+工作台路由继承现有回环与 Origin 校验。SDK 仅使用上报接口，另需绑定到注册 Agent 的 `X-API-Key`。请求、ACK、大小限制与可重试状态见 [SDK v1 上报协议](../sdk/python/docs/protocol-v1.md)。
+
+| 方法 | 路径 | 响应 |
+| --- | --- | --- |
+| POST | /traces | v1 收据，包含 accepted_spans、duplicate_spans、accepted_ends、duplicate_ends |
+| GET | /traces | `items`、`total`、`offset`、`limit`，仅含 Trace 概要 |
+| GET | /traces/summary | `trace_count`、`complete_count`、`complete_rate`、`anomaly_count`、`average_duration_ms`、`span_count` |
+| GET | /traces/{agent_id}/{trace_id} | Trace 详情及采集异常 |
+| GET | /traces/{agent_id}/{trace_id}/spans | Span 树关系、来源、状态和时间概要 |
+| GET | /traces/{agent_id}/{trace_id}/spans/{span_id} | 完整 Span，可用 `span_source` 指定同 ID 的来源 |
+| GET | /traces/{agent_id}/{trace_id}/raw | 分页的脱敏来源批次，单页最多 32 批 |
+| GET | /traces/{agent_id}/{trace_id}/export | 可导入的 JSON，包含概要、Span 和脱敏来源证据 |
+| POST | /traces/import/validate | 原子预览格式、归档目标、文件声明与重复状态 |
+| POST | /traces/import | 再次校验后写入，全部重复时返回 200，新导入返回 201 |
+| GET | /runs/{run_id}/trials/{trial_id}/traces | 按轮次查询 Trial 的轨迹，可包含用户显式关联的导入证据 |
+| POST | /runs/{run_id}/trials/{trial_id}/traces/snapshot | 为已完成 Run 的 Trial 固定最新可评测证据，返回 `snapshot_id` |
+
+列表与统计共同接受 `agent_id`、`agent_version`、`run_id`、`trial_id`、`case_id`、`trace_id`、`source`、`execution_status`、`collection_status`、`start`、`end`、`span_type` 和 `q`。日期用带时区的 ISO 8601，时间范围基于 Trace 创建时间。列表可附 `offset`、`limit` 和 `sort=time|duration`。详情、Span 及导出可通过 `snapshot_id` 指定历史证据。Agent、Trace 和 Span 均用协议标识，HTTP 路径中的单点与双点分别可用 `!dot` 和 `!dotdot`。
+
+导入请求提供 `document`（JSON 值）或 `document_json`（原始 JSON 字符串），可另传归档 `agent_id`。支持 Trace v1 信封或批次、导出的 Trace JSON、单条旧 ExecutionRecord 和旧事件数组。格式错误可通过 `error.details.path` 定位信封或事件。可同时提供明确确认的 `run_id` 和 `trial_id`，归档 Agent 必须与原 Trial 一致。导入产生独立标识，文件声明只留作参考，原 Trial 的证据快照不会因此变化。
+
+`POST /runs/{run_id}/rescore` 接受可选 `trace_snapshots`，其键为原记录的 Trial ID，值为该 Trial 的快照 ID。其余记录继续使用原快照。兼容没有任何 Trace 字段的历史报告。

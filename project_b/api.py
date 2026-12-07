@@ -4,6 +4,7 @@
 import json
 import logging
 import re
+import socket
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from .case_generation import generate
 from .data import CASE_TYPES, SCOPES, normalize_case, version_id
 from .service import RULE_STATES, RUN_MODES, RUN_STATES, paginate
 from .store import ApiError, conflict, invalid, missing
+from . import trace_api
 
 
 LOGGER = logging.getLogger(__name__)
@@ -291,7 +293,9 @@ def dispatch(handler, path):
         query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True, max_num_fields=20)
         center_prefix = "/case-center/"
         center_path = resource[len(center_prefix) - 1:] if resource.startswith(center_prefix) else None
-        if handler.command == "GET":
+        if trace_api.handles(resource):
+            status, payload = trace_api.route(backend, resource, query, handler)
+        elif handler.command == "GET":
             with backend.lock:
                 backend.ensure_catalog_ready()
                 payload = center_read(backend.case_center, center_path, query) if center_path else read_route(backend, resource, query)
@@ -303,6 +307,8 @@ def dispatch(handler, path):
                                else write_route(backend, resource, handler, query))
     except ApiError as exc:
         status, payload = exc.status, exc.body
+        if resource == '/traces' and handler.command == 'POST':
+            payload['error'].pop('details', None)
     except ValueError:
         error = invalid("请求参数无法解析。")
         status, payload = error.status, error.body
@@ -311,7 +317,30 @@ def dispatch(handler, path):
         LOGGER.error("Project B request failed: %s", error_id)
         status, payload = 500, {"error": {"code": "INTERNAL_ERROR", "message": "服务未能完成请求。",
                                           "details": {"error_id": error_id}}}
+    if resource == '/traces' and handler.command == 'POST' and status >= 500:
+        payload = {'error': {'code': 'SERVER_ERROR', 'message': 'Trace Collector could not commit the batch.'}}
     if isinstance(payload, bytes):
         handler._send(status, payload, "text/html; charset=utf-8")
     else:
-        handler._send(status, payload)
+        if trace_api.handles(resource):
+            try:
+                handler._send(status, payload)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError):
+                return
+            if handler.command == "POST" and status >= 400 and not getattr(handler, "trace_body_consumed", False):
+                finish_trace_rejection(handler)
+        else:
+            handler._send(status, payload)
+
+
+def finish_trace_rejection(handler):
+    # Send the error before draining. Closing a socket with unread request bytes
+    # can reset it on Windows before the SDK receives the HTTP status.
+    try:
+        handler.connection.shutdown(socket.SHUT_WR)
+        handler.connection.settimeout(0.2)
+        for _ in range(32):
+            if not handler.rfile.read1(16 * 1024):
+                break
+    except OSError:
+        pass

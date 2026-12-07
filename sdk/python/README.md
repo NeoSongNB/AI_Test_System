@@ -100,3 +100,14 @@ python -m unittest discover -s tests -v
 ```
 
 [HTTP 上报协议](docs/protocol-v1.md) · [自动化测试报告](TEST_REPORT.md) · [打包和发布说明](RELEASE.md)
+
+
+## 连接正式工作台
+
+1. 在工作台注册 HTTP Agent。记下真实的 `agent_id`。
+2. 在工作台进程环境设定 `PROJECT_B_TRACE_KEY_REFS`。例如 `{"inventory-agent":"PROJECT_B_TRACE_INVENTORY_KEY"}`，键是 Agent ID，值是保存该 Agent 专用密钥的环境变量名。密钥变量须在启动工作台前已经注入，同一密钥只能绑定一个 Agent。
+3. 在 Agent 的运行环境设置 `PROJECT_B_TRACE_ENDPOINT`（同机可用 `http://127.0.0.1:8765/api/v1/traces`）和 `PROJECT_B_TRACE_API_KEY`。两侧配置同一密钥，Agent 的 `Client(agent_id=...)` 使用注册 ID。远程 Agent 需要网络可达的受控 HTTPS 上报入口。
+4. 同步入口可直接用 `client.trace_context_from_headers(request.headers)` 包裹已埋点的调用。异步 HTTP 提交应将三项请求头与任务参数一起保存，在实际执行的 worker 中绑定上下文。
+5. 启动一次本地评测。Trace 中心可核对 Agent、Run、Trial、节点和采集完整性。历史报告中的链接使用其固定证据快照。 [正式 Collector 与浏览器演示](../../docs/trace-center-verification.md)
+
+支持将 `model_name`、`tool_name`、`skill_name`、`token_usage` 按需写入 Span metadata。根 Span 可使用明确统计的 `token_usage.total_tokens`。采集 Input、Output、Error 继续默认关闭。

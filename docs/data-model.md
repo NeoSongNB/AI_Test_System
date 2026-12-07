@@ -73,3 +73,20 @@ Judge usage 单独保存 model、tokens、input_tokens、output_tokens、elapsed
 HTML 和 JSON 报告固化每次执行的数据来源、Suite 和 Case 版本、评分配置、结果与证据。重评分沿用记录来源并携带新评估版本。原报告仍可独立打开。
 
 新报告附 explanation_version="1" 和 case_contexts（以 case_id 索引冻结的场景、输入、目标与检查描述/已解析预期）。保存的 cases/checks、summary、status、reason 和 evidence_refs 不变。解释读取按 Run/Case/Repeat 查找相同执行记录，实际值区分 observed（包括 JSON null、false、0、空串、空集合）、unobserved、missing、unavailable、not_applicable。存在性可额外输出 exists 布尔值，长度规则可输出实际长度；大值给出截断预览并保留原记录。旧报告不回写，缺快照时仅展示可由已存结果核实的预期、原因及证据。
+
+
+## Trace 中心数据
+
+`traces.sqlite3` 位于工作台的数据目录。逻辑关系为 Run → Case 执行任务 → Trial → 调用轮次 Trace → Span。
+
+| 记录 | 标识及字段 |
+| --- | --- |
+| Trial | `trial_id`，Run、Case、repeat_index、Agent；同一 Run 中 Case 与 repeat 的组合唯一 |
+| Trace | `(agent_id, trace_id)`，Run、Trial、Case、turn_index、平台配置版本、SDK 声明版本、来源、开始和结束、耗时、执行状态、采集状态、SDK 接收及预期计数、旧事件计数、可用 Token、关联异常及创建更新时间 |
+| Span | SDK 按 `(agent_id, trace_id, span_id)` 去重；历史事件在独立来源中保留原 ID、seq、type、data，无记录的父节点及时间保持未知；SDK 模型、工具、Skill、Token 通过 metadata 扩展 |
+| Raw Evidence | 来源、UTF-8 规范化内容摘要、接收时间、批次 ID、脱敏后内容及对应 Span ID |
+| Snapshot | `snapshot_id`、Trial、生成时间、对应版本的 Trace 与 Span。重评分可显式选用同一 Trial 的其他快照 |
+
+SDK 上传状态为 missing、collecting、partial、complete 或 empty。完整需同时具有结束标记、预期数量和可达根的父子图。HTTP 返回显式事件数组时，按该通道的可见范围确认完整或空。未知耗时和 Token 保持 null；总耗时按有效时间范围计算。双通道的整体 Token 优先使用明确映射的 HTTP 指标，其次使用完整 SDK Trace 唯一根 Span 明确声明的 `metadata.token_usage.total_tokens`。
+
+新增 ExecutionRecord 字段包括 `trial_id`、`trace_refs`、`trace_snapshot_id`、`trace_collection_status`、`trace_spans` 和 `trace_spans_complete`。旧 `trace`、`observation.trace` 保持语义。SDK Span 中的 `trace_ref` 及判定的 `trace_evidence_refs` 提供稳定定位信息，包含 Agent、Trace、Span、来源、快照与字段路径。已知 Span 的观测字段可用于判断；缺失字段依据完整性降级。

@@ -4,6 +4,7 @@ import json
 import math
 from collections import Counter, defaultdict
 from html import escape
+from urllib.parse import urlencode
 
 from .checks import DIMENSIONS, STATUSES, combine
 from .explainability import (DIMENSION_INFO, METHOD_LABELS, STATUS_LABELS, context_for,
@@ -174,6 +175,8 @@ def render_report(report):
         parts.append("<ul>")
         for check in project_attempt(row, context)["checks"]:
             refs = ", ".join(check["evidence_refs"])
+            links = "".join(' <a href="/project-b/#trace?' + escape(urlencode(evidence["span_ref"])) + '">定位 Span</a>'
+                            for evidence in check["evidence"] if evidence.get("span_ref"))
             score = f" · 评分 {check['score']:.3g}" if check.get("score") is not None else ""
             name = check.get("name") or "未命名检查 · " + check["check_id"]
             parts.append(f"<li><h4>{escape(name)} · {escape(STATUS_LABELS.get(check['status'], check['status']))}{score}</h4>"
@@ -185,7 +188,7 @@ def render_report(report):
                          + f"<div><b>预期值：</b>{explanation_value(check['target'])}</div>"
                          f"<div><b>实际值：</b>{explanation_value(check['actual'], check['target'].get('kind'))}</div>"
                          f"<p><b>判定原因：</b>{escape(check.get('display_reason') or '')} {escape(check.get('reason') or '未记录')}</p>"
-                         f"<p><b>证据引用：</b><code>{escape(refs or '无引用')}</code></p></li>")
+                         f"<p><b>证据引用：</b><code>{escape(refs or '无引用')}</code>{links}</p></li>")
         data = {key: value for key, value in row.items() if key != "checks"}
         parts.append("</ul><details><summary>用例输入、输出与执行证据</summary>"
                      + json_block(data) + "</details></section>")
