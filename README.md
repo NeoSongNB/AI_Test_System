@@ -26,13 +26,29 @@ Judge 默认关闭。启用后，默认裁判为火山方舟的 doubao-seed-2-1-
 - 发布会冻结 Case 版本、检查和评测标准。标准引用使用 `rubric_refs: [{"rule_version_id": "已有规则版本 ID"}]`。通过版本历史对比或派生新草稿。Case 中心的执行入口仅列出已发布版本，历史测试集可继续使用原工作台入口。
 - HTTP Agent 的请求映射可读取 `case.input`、`case.context`、`case.environment`（取自 `environment.public`）、`turn.input` 及配置允许的会话信息。预期、检查、规则和来源保存在评测侧。
 - AI 辅助生成使用独立的 `PROJECT_B_CASE_GENERATOR_BASE_URL`、`PROJECT_B_CASE_GENERATOR_MODEL`、`PROJECT_B_CASE_GENERATOR_API_KEY` 及可选的 `PROJECT_B_CASE_GENERATOR_API`（默认 `chat_completions`，也支持 `responses`）。一次请求可生成 1–8 道候选，支持编辑、重新生成单条和确认入库。
-- 候选池支持 Run/Trial 提取、外部记录导入及用户反馈。审核时可修改任务和预期，批准入库时可指定评测集草稿。在线抽样可通过 `POST /api/v1/case-center/candidates` 提交 `source: "online"`、`case`、`evidence` 和可选 `reference`，等待后续采集端接入。
+- 候选池支持 Run/Trial 提取、外部记录导入及用户反馈。审核时可修改任务和预期，批准入库时可指定评测集草稿。在线评测和异常详情可直接把真实样本提交至候选池，审核后再纳入评测集草稿。
 
 ### 评测可解释性
 
 - Case 可填写可选的 explainability（版本 1、scenario_goal、按 check_id 关联的 name/purpose/可选不适用原因）。在用例编辑器预览并编辑说明；导入套题时由后端校验和提示描述完整性。旧套题仍然可用，未填写目的会明确提示，不产生猜测的业务解释。
 - 在「开始评测」可以直接导入套题 JSON、预览标准、选择已接入的 HTTP Agent 与版本并运行；执行记录/Fixture 模式仍接受对应的执行数据文件。
 - 新报告使用本次运行冻结的有效标准；旧报告按已存证据降级而不回写。重评分使用新标准与原执行记录。解释层只读原判定，不改变判断、统计、比较 gate，也不调用 LLM 生成说明。
+
+## 在线评测与监控
+
+1. 在「Agent 管理」注册 Agent。为 SDK 生产者配置 Agent 独立的 Collector 令牌引用。真实业务 Trace 带 `metadata.traffic_source="online"`，同时省略 Run/Trial；可传可信的 `task_id`、`task_type`、`environment_id` 和最终阶段 `task_phase="final"`。Collector 使用现有 SDK v1。
+2. 打开「在线评测与监控」。在线监控按 Trace 显示调用状态、P95、Token、成本、采集质量和模型、Skill、Tool 明细。业务任务完成率仅使用已核实的 Outcome。另可预览并导入实际执行记录。
+3. 在「在线评测」创建策略并选择已发布评测集中的声明式检查。Worker 评分已有证据并固定策略、评测器及证据快照。可查看失败 Rubric、下钻 Trace、重评分、提交复核或加入 Case 候选池。
+4. 在「异常管理」配置阈值。「巡检管理」通过现有执行中心主动运行已发布的测试集，保存关联 Run 与报告。在本机测试环境或沙箱授权执行。
+
+使用无外部模型调用的本地购物 Agent 运行验收。Node.js 22+ 和 Chrome 用于浏览器用例。
+
+```powershell
+python -m unittest discover -s tests -p test_online_center.py -v
+node tests/test_online_ui.mjs reports/online-acceptance
+```
+
+[实施规格](docs/online-evaluation-monitoring-spec.md) · [联调验收](docs/online-evaluation-monitoring-verification.md)
 
 ## 本地 HTTP Agent 演示
 

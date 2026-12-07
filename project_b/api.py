@@ -8,6 +8,7 @@ import socket
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from . import online_api
 from .case_center import REVIEW_STATES, SOURCES
 from .case_generation import generate
 from .data import CASE_TYPES, SCOPES, normalize_case, version_id
@@ -295,6 +296,8 @@ def dispatch(handler, path):
         center_path = resource[len(center_prefix) - 1:] if resource.startswith(center_prefix) else None
         if trace_api.handles(resource):
             status, payload = trace_api.route(backend, resource, query, handler)
+        elif online_api.matches(resource):
+            status, payload = online_api.route(handler.server.online, resource, handler, query)
         elif handler.command == "GET":
             with backend.lock:
                 backend.ensure_catalog_ready()

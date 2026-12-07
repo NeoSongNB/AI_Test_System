@@ -16,6 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from project_b.api import dispatch
 from project_b.judge import load_local_env
 from project_b.service import Backend
+from project_b.online_service import OnlineCenter
 
 
 WEB_ROOT = Path(__file__).with_name("web") / "project-b"
@@ -26,6 +27,8 @@ ASSETS = {
     "/project-b/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/project-b/case-center.js": ("case-center.js", "text/javascript; charset=utf-8"),
     "/project-b/trace.js": ("trace.js", "text/javascript; charset=utf-8"),
+    "/project-b/online.js": ("online.js", "text/javascript; charset=utf-8"),
+    "/project-b/online.css": ("online.css", "text/css; charset=utf-8"),
     "/project-b/styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
 
@@ -80,6 +83,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def do_PUT(self):
         self.handle_request()
 
+    def do_PATCH(self):
+        self.handle_request()
+
     def do_DELETE(self):
         self.handle_request()
 
@@ -100,9 +106,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 class WorkbenchServer(ThreadingHTTPServer):
     daemon_threads = True
     project_b = None
+    online = None
 
     def server_close(self):
         super().server_close()
+        if self.online is not None:
+            self.online.close()
         if self.project_b is not None:
             self.project_b.close()
 
@@ -114,6 +123,7 @@ def create_server(host="127.0.0.1", port=8765, project_b_data=None):
     server = WorkbenchServer((host, port), WorkbenchHandler)
     try:
         server.project_b = Backend(root, threading.Lock())
+        server.online = OnlineCenter(Path(root), server.project_b)
     except Exception:
         server.server_close()
         raise

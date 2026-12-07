@@ -90,3 +90,17 @@ HTML 和 JSON 报告固化每次执行的数据来源、Suite 和 Case 版本、
 SDK 上传状态为 missing、collecting、partial、complete 或 empty。完整需同时具有结束标记、预期数量和可达根的父子图。HTTP 返回显式事件数组时，按该通道的可见范围确认完整或空。未知耗时和 Token 保持 null；总耗时按有效时间范围计算。双通道的整体 Token 优先使用明确映射的 HTTP 指标，其次使用完整 SDK Trace 唯一根 Span 明确声明的 `metadata.token_usage.total_tokens`。
 
 新增 ExecutionRecord 字段包括 `trial_id`、`trace_refs`、`trace_snapshot_id`、`trace_collection_status`、`trace_spans` 和 `trace_spans_complete`。旧 `trace`、`observation.trace` 保持语义。SDK Span 中的 `trace_ref` 及判定的 `trace_evidence_refs` 提供稳定定位信息，包含 Agent、Trace、Span、来源、快照与字段路径。已知 Span 的观测字段可用于判断；缺失字段依据完整性降级。
+
+## 在线运行、策略与评测任务
+
+| 逻辑实体 | 保存位置与字段 |
+| --- | --- |
+| OnlineExecution | 从 Collector 的无 Run/Trial 记录派生。以 agent_id、agent_version、environment_id、业务 task_id 聚合；无业务任务标识时用 Trace ID。按在线记录引用原 Trace 和 Span。 |
+| SamplingPolicy | online.sqlite3 中按 id 和 revision 保存配置。包含抽样比例、条件、已发布规则快照、超时及每小时和每日限额。最近一次扫描记录合格样本、抽中样本及已派发任务数。 |
+| OnlineEvaluation | 保存来源任务、策略版本、Evaluator 版本、证据快照、四态结果、状态、失败原因、时间、复核及候选 ID。去重键包括来源任务、策略版本、评分版本和快照摘要。重评分另建记录。 |
+| MonitoringRule 和 AlertEvent | 监测规则版本、已结束的统计窗和连续触发状态独立保存。事件保存实际值、阈值、有效样本、证据和处理历史。 |
+| PatrolPlan 和 PatrolExecution | 计划保存已发布测试集、Agent 配置、隔离环境、评分配置、周期、阈值。执行记录有计划版本、时间槽、状态、Run ID 及报告地址。Run 的 traffic_source 为 patrol。 |
+
+输入、输出和业务状态缺失时，在线 ExecutionRecord 记录相应观测状态。真实 JSON null 可作为已观测值。可信业务 Outcome 须经本地操作员明确核实；SDK 自声明不会参与任务完成率。处理输入输出字段前会检查脱敏状态。默认有界的 Span 证据快照保存定位信息及合规的可读字段。超出快照预算的证据保留在 Trace 中心。
+
+延迟、Token、成本和调用成功率返回数值及有效样本、分母、覆盖率。耗时分位数采用线性插值。重投和冲突按 UTC 分钟记入 Trace SQLite。完整率按实际接收 Trace 计算，业务总请求覆盖率在缺少全量任务计数时为未知。在线质量按策略、版本与抽样来源出具分母。已判定通过率分母为 pass + fail，覆盖率分母为 pass + fail + unknown。

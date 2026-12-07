@@ -122,3 +122,23 @@ scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rub
 导入请求提供 `document`（JSON 值）或 `document_json`（原始 JSON 字符串），可另传归档 `agent_id`。支持 Trace v1 信封或批次、导出的 Trace JSON、单条旧 ExecutionRecord 和旧事件数组。格式错误可通过 `error.details.path` 定位信封或事件。可同时提供明确确认的 `run_id` 和 `trial_id`，归档 Agent 必须与原 Trial 一致。导入产生独立标识，文件声明只留作参考，原 Trial 的证据快照不会因此变化。
 
 `POST /runs/{run_id}/rescore` 接受可选 `trace_snapshots`，其键为原记录的 Trial ID，值为该 Trial 的快照 ID。其余记录继续使用原快照。兼容没有任何 Trace 字段的历史报告。
+
+## 在线评测与监控
+
+路径统一带 /api/v1，继承 Workbench 回环和同源限制。状态写操作使用 Idempotency-Key，配置 PATCH 带当前 revision。人工导入按 Agent ID 与 record_id 去重，预览不会落盘。SDK 生产者继续走具有独立 Agent 凭据的 /traces。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | /monitoring/overview、/monitoring/dashboard、/monitoring/metrics | 分别读取关键指标、完整看板和时间序列。支持 start、end、grain 及 Agent、版本、任务类型、环境、模型、Skill、Tool。 |
+| GET | /monitoring/agents、/monitoring/models、/monitoring/skills、/monitoring/tools | 对象指标及 Trace 或 Span 证据引用。 |
+| GET / POST / PATCH | /monitoring/rules、/monitoring/rules/{id} | 列表、创建及修改阈值、比较符、范围、窗口、最小样本、连续触发和冷却。 |
+| GET | /monitoring/alerts、/monitoring/alerts/{id} | 事件分页及详情，包含证据和操作历史。 |
+| POST | /monitoring/alerts/{id}/acknowledge、/close、/case-candidate | 确认、关闭或将所选 agent_id 和 trace_id 提交为候选。 |
+| POST | /online-executions/import/validate、/online-executions/import | 验证或保存真实 ExecutionRecord。提交 agent_id、agent_version、record_id、confirmed_real、record，可选 task_type、outcome_verified、reference 和 business_context。 |
+| GET | /online-evaluations、/online-evaluations/summary、/online-evaluations/{id} | 评测列表、样本统计、冻结证据及 Rubric 结果。筛选包含时间、Agent、版本、环境、状态、任务类型、策略和来源。 |
+| GET / POST / PATCH | /sampling-policies、/sampling-policies/{id} | 创建或修改策略。evaluator 引用已发布 suite_id、suite_version 和 case_id，服务器保存规则快照。 |
+| POST | /online-evaluations/{id}/rescore、/review、/case-candidate、/cancel | 新建重评分、创建待复核任务、加入候选池或取消等待中的评分。 |
+| GET / POST / PATCH | /patrol-plans、/patrol-plans/{id} | 配置本地授权测试环境、Agent 配置版本、已发布评测集、周期和通过率阈值。 |
+| POST / GET | /patrol-plans/{id}/run、/patrol-plans/{id}/executions | 触发独立 Run 和查询历史状态、Run ID、报告 URL。 |
+
+评测任务状态为 pending、running、completed、failed 或 cancelled。事件状态为 pending、acknowledged、recovered 或 closed。常见新增错误码包括 ONLINE_REVISION_CHANGED、ONLINE_WINDOW_TOO_LARGE、ONLINE_QUOTA、PATROL_BUSY。

@@ -77,3 +77,13 @@ Runner 先保存 Trial 和本轮 Trace ID，再通过 v1 请求头调用 Agent�
 旧事件和 SDK Span 各自保留标识与来源。Adapter 的 HTTP 业务输出及明确映射的指标继续作为执行记录。Evaluator 对旧规则优先使用已映射的对应类型事件，新断言可直接引用 `trace_spans`。文件可以由操作者关联到同 Agent 的已有 Trial，导入证据在历史和新评测快照中均不参与评分。
 
 当前运行方式为同源回环工作台。Collector 另外校验每个 Agent 的专用凭据。数据目录已有进程级写入锁，SQLite 使用 WAL 与完整同步写入。部署到其他环境时需为远程 Agent 单独提供受控 HTTPS Collector 入口。 [Trace 规格](trace-center-spec.md)
+
+## 在线评测与监控
+
+正式 Collector 使用 Trace SQLite 保存已验证的 SDK 证据及投递计数。在线中心按信封流量标记和 Run/Trial 关联筛选，在 SQLite 一致读视图计算运行指标。存储范围一次最多 31 天、20,000 个 Trace、48 MiB 内存投影。请求规模超限时提示缩小范围。模型统计使用实际观测的 Span。Agent 汇总使用明确上报的总量或去重后的模型消耗。
+
+在线中心通过独立的在线调度线程及一个评测执行线程保存状态。调度每 5 秒扫描启用策略、已结束规则窗口及巡检计划。线程与离线执行槽分开。确定性评测有超时、单次重试和重启恢复。巡检是在线中心调度的独立 Run，仍由原执行中心拿取单一离线执行槽。告警、候选与复核操作持久化并保留证据引用。
+
+平台把在线样本复制为已脱敏证据快照。评测结果与策略版本及发布检查版本一同冻结。Case 中心处理候选审核及数据集发布。复核联动保存待处理记录。保留期限由 PROJECT_B_ONLINE_RETENTION_DAYS 配置，默认 90 天，范围 7–365 天，仍被候选或复核引用的快照继续保留。
+
+[在线评测与监控规格](online-evaluation-monitoring-spec.md) · [验收](online-evaluation-monitoring-verification.md)

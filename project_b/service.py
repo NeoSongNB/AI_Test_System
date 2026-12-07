@@ -188,7 +188,7 @@ class Backend:
             self.ensure_open()
             return self.agents.save(payload, identity, key, fingerprint([identity, payload]))
 
-    def start_external(self, payload, key, digest):
+    def start_external(self, payload, key, digest, traffic_source=None):
         fields(payload, ("mode", "agent_id", "agent_config_version", "suite_id", "suite_version"),
                ("repeat_count", "judge_profile", "judge_model"))
         config = self.agents.config(payload["agent_id"], payload["agent_config_version"])
@@ -198,10 +198,10 @@ class Backend:
         secret = credential(config["auth"])
         judge = self.configure_judge(suite, payload)
         return self.begin(payload, key, digest, suite, plan, [], judge, EXTERNAL_MODE, repeat,
-                          None, agent=(config, secret))
+                          None, agent=(config, secret), traffic_source=traffic_source)
 
-    def start(self, payload, key, published_only=False):
-        digest = fingerprint(payload)
+    def start(self, payload, key, published_only=False, *, traffic_source=None):
+        digest = fingerprint(payload if traffic_source is None else {"payload": payload, "traffic_source": traffic_source})
         with self.lock:
             self.ensure_open()
             has_suite = isinstance(payload, dict) and {"suite_id", "suite_version"} <= payload.keys()
@@ -216,7 +216,7 @@ class Backend:
                 return replay(self.receipts[key], digest)
 
             if isinstance(payload, dict) and payload.get("mode") == EXTERNAL_MODE:
-                return self.start_external(payload, key, digest)
+                return self.start_external(payload, key, digest, traffic_source)
 
             fields(payload, ("suite_id", "suite_version"),
                    ("mode", "rule_version_id", "records", "fixtures", "repeat_count", "judge_profile", "judge_model"))
@@ -255,9 +255,11 @@ class Backend:
         return judge
 
     def begin(self, payload, key, digest, suite, records, raw, judge, mode, repeat, rule_version_id,
-              *, source=None, agent=None):
+              *, source=None, agent=None, traffic_source=None):
         run_id = uuid4().hex
-        records = [{**row, "run_id": run_id} for row in records]
+        previous_source = source.get("traffic_source") if source else None
+        traffic_source = traffic_source or previous_source or ("fixture" if mode == "fixture" else "offline")
+        records = [{**row, "run_id": run_id, "traffic_source": traffic_source} for row in records]
         receipt = {"digest": digest, "status": 202,
                    "body": {"run_id": run_id, "status_url": f"/api/v1/runs/{run_id}"}}
         case_versions = {case["case_id"]: case["case_version"] for case in suite["cases"] if case["enabled"]}
@@ -267,7 +269,7 @@ class Backend:
             for case in suite["cases"] if case["enabled"]])
         kinds = {row.get("data_kind", "submitted") for row in records}
         status = {
-            "run_id": run_id, "status": "queued", "data_kind": next(iter(kinds)) if len(kinds) == 1 else "mixed", "suite_id": suite["suite_id"], "suite_title": suite["title"],
+            "run_id": run_id, "status": "queued", "traffic_source": traffic_source, "data_kind": next(iter(kinds)) if len(kinds) == 1 else "mixed", "suite_id": suite["suite_id"], "suite_title": suite["title"],
             "suite_version": suite["suite_version"], "workflow": suite["workflow"], "mode": mode,
             "rule_version_id": rule_version_id, "environment_id": records[0]["environment_id"],
             "evaluator_version": EVALUATOR_VERSION, "judge_profile": judge.profile_id() if judge else "off",
@@ -404,6 +406,7 @@ class Backend:
                                            (*self.trace_access.secrets.values(), secret),
                                            config['agent_id'] in self.trace_access.secrets)
                     record = execute_case(record, case, suite, config, secret, submitted, capture)
+                    record["traffic_source"] = status.get("traffic_source", "offline")
                     with self.lock:
                         write_json(directory / "executions" / filename, record)
                     collected_records.append(record)
@@ -445,8 +448,8 @@ class Backend:
                 write_json(path, final_status)
                 self.current_run = None
                 self.slot.release()
-        except Exception:
-            LOGGER.error("Evaluation failed for run %s", status["run_id"])
+        except Exception as error:
+            LOGGER.error("Evaluation failed for run %s: %s", status["run_id"], type(error).__name__)
             with self.lock:
                 try:
                     self.fail_run(path, status, "RUN_FAILED")

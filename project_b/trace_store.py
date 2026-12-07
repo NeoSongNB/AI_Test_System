@@ -6,7 +6,7 @@ import json
 import sqlite3
 from uuid import uuid4
 
-from .store import conflict, missing
+from .store import ApiError, conflict, missing
 from .trace_protocol import canonical, digest, scrub, scrub_wire
 
 MAX_SPANS = 4096
@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS evidence (
     agent_id TEXT NOT NULL, trace_id TEXT NOT NULL, source TEXT NOT NULL, fingerprint TEXT NOT NULL,
     content TEXT NOT NULL, received_at TEXT NOT NULL, span_ids TEXT NOT NULL, batch_id TEXT NOT NULL,
     PRIMARY KEY (agent_id, trace_id, source, fingerprint),
+    FOREIGN KEY (agent_id, trace_id) REFERENCES traces (agent_id, trace_id)
+);
+CREATE TABLE IF NOT EXISTS trace_delivery (
+    agent_id TEXT NOT NULL, trace_id TEXT NOT NULL, minute TEXT NOT NULL,
+    duplicate_count INTEGER NOT NULL DEFAULT 0, conflict_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (agent_id, trace_id, minute),
     FOREIGN KEY (agent_id, trace_id) REFERENCES traces (agent_id, trace_id)
 );
 CREATE TABLE IF NOT EXISTS trace_imports (
@@ -169,12 +175,36 @@ class TraceStore:
                            ORDER BY source, seq, span_id""", key).fetchall()
 
     @staticmethod
-    def trace_conflict():
-        return conflict("TRACE_CONFLICT", "Trace identity, context or immutable record conflicts.")
+    def trace_conflict(key):
+        error = conflict("TRACE_CONFLICT", "Trace identity, context or immutable record conflicts.")
+        error.trace_key = key
+        return error
 
     def ingest(self, batch, secrets):
-        with self.connect(write=True) as db:
-            return self.apply_batch(db, batch, secrets)
+        try:
+            with self.connect(write=True) as db:
+                return self.apply_batch(db, batch, secrets)
+        except ApiError as exc:
+            if exc.body["error"]["code"] == "TRACE_CONFLICT":
+                self.record_delivery_conflict(exc.trace_key)
+            raise
+
+    @staticmethod
+    def record_delivery(db, key, minute, duplicates, conflicts):
+        db.execute("""INSERT INTO trace_delivery VALUES (?,?,?,?,?) ON CONFLICT(agent_id,trace_id,minute)
+                      DO UPDATE SET duplicate_count=duplicate_count+excluded.duplicate_count,
+                      conflict_count=conflict_count+excluded.conflict_count""",
+                   (*key, minute, duplicates, conflicts))
+
+    def record_delivery_conflict(self, key):
+        # The failed evidence transaction has already rolled back.
+        try:
+            with self.connect(write=True) as db:
+                if self.find(db, key):
+                    self.record_delivery(db, key, stamp()[:16], 0, 1)
+        except sqlite3.Error:
+            # Preserve the Collector's conflict response if diagnostic storage is unavailable.
+            pass
 
     def apply_batch(self, db, batch, secrets, *, imported=False):
         counts = dict(accepted_spans=0, duplicate_spans=0, accepted_ends=0, duplicate_ends=0)
@@ -188,7 +218,7 @@ class TraceStore:
             row = self.find(db, key)
             if row is None:
                 if envelope["run_id"] is not None:
-                    raise self.trace_conflict()
+                    raise self.trace_conflict(key)
                 db.execute("""INSERT INTO traces (agent_id,trace_id,agent_version,imported,created_at,updated_at)
                               VALUES (?,?,?,?,?,?)""", (*key, scrub(envelope.get("agent_version"), secrets),
                                                         int(imported), when, when))
@@ -196,7 +226,7 @@ class TraceStore:
             if (bool(row["imported"]) != imported
                     or (row["run_id"], row["trial_id"]) != (envelope["run_id"], envelope["trial_id"])
                     or (row["envelope_hash"] and row["envelope_hash"] != envelope_hash)):
-                raise self.trace_conflict()
+                raise self.trace_conflict(key)
 
             safe = scrub_wire(item, secrets)
             changed_item = not row['envelope_hash']
@@ -205,18 +235,23 @@ class TraceStore:
                        (int(not imported), envelope_hash, canonical({k: v for k, v in safe.items() if k not in {'spans', 'end'}}),
                         safe.get("agent_version"), *key))
             source = "import" if imported else "sdk"
+            duplicates = 0
             for span, clean in zip(item["spans"], safe["spans"]):
                 count = self.put_span(db, key, source, clean, digest(span))
                 counts["accepted_spans" if count else "duplicate_spans"] += 1
+                duplicates += not count
                 changed_item |= count
             if "end" in item:
                 fingerprint = digest(item["end"])
                 if row["ending_hash"] and row["ending_hash"] != fingerprint:
-                    raise self.trace_conflict()
+                    raise self.trace_conflict(key)
                 counts["duplicate_ends" if row["ending_hash"] else "accepted_ends"] += 1
+                duplicates += bool(row["ending_hash"])
                 changed_item |= row["ending_hash"] is None
                 db.execute("UPDATE traces SET ending=?, ending_hash=? WHERE agent_id=? AND trace_id=?",
                            (canonical(safe["end"]), fingerprint, *key))
+            if duplicates and not imported:
+                self.record_delivery(db, key, when[:16], duplicates, 0)
             if changed_item:
                 self.evidence(db, key, source, digest(item), safe, when, batch_id,
                               [span["span_id"] for span in safe["spans"]])
@@ -231,7 +266,7 @@ class TraceStore:
                                  WHERE agent_id=? AND trace_id=? AND source=? AND span_id=?""", identity).fetchone()
         if previous:
             if previous[0] != fingerprint:
-                raise self.trace_conflict()
+                raise self.trace_conflict(key)
             return False
         db.execute("INSERT INTO spans VALUES (?,?,?,?,?,?,?,?,?,?)",
                    (*identity, span.get("parent_span_id"), span["name"], span["type"],
@@ -288,16 +323,16 @@ class TraceStore:
             for group in groups:
                 key = group["key"]
                 if trial is not None and trial["agent_id"] != key[0]:
-                    raise self.trace_conflict()
+                    raise self.trace_conflict(key)
                 fingerprint = digest({"group": group, "association": association})
                 previous = db.execute("SELECT fingerprint FROM trace_imports WHERE agent_id=? AND trace_id=?",
                                       key).fetchone()
                 if previous and previous[0] != fingerprint:
-                    raise self.trace_conflict()
+                    raise self.trace_conflict(key)
                 duplicate = previous is not None
                 if not duplicate:
                     if self.find(db, key) is not None:
-                        raise self.trace_conflict()
+                        raise self.trace_conflict(key)
                     if "items" in group:
                         self.apply_batch(db, {"traces": group["items"]}, secrets, imported=True)
                         for original, rewritten in zip(group["original"], group["items"]):
@@ -329,11 +364,11 @@ class TraceStore:
         raw_size = db.execute("""SELECT coalesce(sum(length(CAST(content AS BLOB))),0)
                                 FROM evidence WHERE agent_id=? AND trace_id=?""", key).fetchone()[0]
         if len(stored) > MAX_SPANS or raw_size > MAX_TRACE_BYTES:
-            raise self.trace_conflict()
+            raise self.trace_conflict(key)
         end = json.loads(row["ending"]) if row["ending"] else {}
         expected, received = end.get("expected_span_count"), len(normalized)
         if strict and expected is not None and received > expected:
-            raise self.trace_conflict()
+            raise self.trace_conflict(key)
         issues = graph_issues(normalized)
         if row["envelope_hash"]:
             if issues or end and expected != received or row["sealed"] and not end:

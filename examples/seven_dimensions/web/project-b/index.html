@@ -6,9 +6,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>项目 B · Agent 评测台</title>
   <link rel="stylesheet" href="/project-b/styles.css">
+  <link rel="stylesheet" href="/project-b/online.css">
   <script src="/project-b/app.js" defer></script>
   <script src="/project-b/case-center.js" defer></script>
   <script src="/project-b/trace.js" defer></script>
+  <script src="/project-b/online.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到工作区</a>
@@ -26,6 +28,7 @@
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
         <a href="#trace" data-view="trace"><span aria-hidden="true">⌁</span>Trace 中心</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
+        <a href="#online" data-view="online"><span aria-hidden="true">◴</span>在线评测与监控</a>
       </nav>
     </aside>
 
@@ -55,6 +58,47 @@
           <div><p id="error-text"></p><ul id="error-reasons" hidden></ul></div>
           <button type="button" class="button secondary" id="retry">重试</button>
         </div>
+
+        <section id="view-online" aria-labelledby="page-title" hidden>
+          <div class="online-head">
+            <div class="online-tabs" id="online-tabs" role="group" aria-label="在线功能"></div>
+            <div id="online-primary"></div>
+          </div>
+          <form id="online-filters" class="panel online-filter">
+            <label>Agent<select id="online-agent" name="agent_id"><option value="">全部 Agent</option></select></label>
+            <label>版本<input name="agent_version" maxlength="128" placeholder="全部版本"></label>
+            <label data-monitor-filter>环境<input name="environment_id" maxlength="128" placeholder="全部环境"></label>
+            <label>时间范围<select id="online-range" name="range">
+              <option value="24">近 24 小时</option><option value="1">近 1 小时</option>
+              <option value="168">近 7 天</option><option value="720">近 30 天</option><option value="custom">自定义</option>
+            </select></label>
+            <label data-online-custom hidden>开始<input name="start" type="datetime-local"></label>
+            <label data-online-custom hidden>结束<input name="end" type="datetime-local"></label>
+            <label data-monitor-filter>粒度<select name="grain">
+              <option value="hour">按小时</option><option value="minute">按分钟</option><option value="day">按天</option>
+            </select></label>
+            <div class="online-filter-actions">
+              <button class="button primary" type="submit">应用筛选</button>
+              <button type="button" class="button secondary" data-online-action="refresh">刷新</button>
+            </div>
+            <details data-monitor-filter><summary>按模型、Skill、Tool 或任务类型筛选</summary><div>
+              <label>模型<input name="model" maxlength="128"></label><label>Skill<input name="skill" maxlength="128"></label>
+              <label>Tool<input name="tool" maxlength="128"></label><label>任务类型<input name="task_type" maxlength="128"></label>
+            </div></details>
+          </form>
+          <p id="online-refreshing" role="status" class="subtle" hidden>正在读取数据…</p>
+          <p id="online-error" class="notice error" role="alert" hidden></p>
+          <div id="online-body"></div>
+        </section>
+        <dialog id="online-dialog" aria-labelledby="online-dialog-title">
+          <div class="panel-heading"><h2 id="online-dialog-title"></h2>
+            <button type="button" class="button secondary" data-online-action="modal-close">关闭</button>
+          </div>
+          <div class="dialog-body">
+            <p id="online-dialog-error" class="notice error" role="alert" hidden></p>
+            <div id="online-dialog-content"></div>
+          </div>
+        </dialog>
 
         <section id="view-workbench" aria-labelledby="page-title">
           <section class="panel workflow-panel" aria-labelledby="workflow-title">

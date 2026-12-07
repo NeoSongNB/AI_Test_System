@@ -13,6 +13,7 @@ const labels = {
   records: "执行记录", fixture: "Fixture", rescore: "重新评分", live: "在线", offline: "离线", mock: "模拟",
 };
 const views = {
+  online: ["在线评测与监控", ""],
   workbench: ["Agent 评测工作台", "选择测试集，执行 Agent 或导入记录，查看七维结果。"],
   agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
   catalog: ["Case 中心", "构建用例、审核执行样本，并发布可复用的评测集。"],
@@ -163,9 +164,10 @@ function renderNavigation() {
   $("page-title").textContent = title;
   $("page-description").textContent = description;
   $("page-description").hidden = !description;
+  if (typeof onlineActivate === "function") onlineActivate(state.view === "online");
   $("intro-actions").hidden = state.view !== "workbench";
   $("import-open").hidden = state.view !== "workbench";
-  $("suite-picker").hidden = state.view === "trace";
+  $("suite-picker").hidden = ["trace", "online"].includes(state.view);
   for (const link of document.querySelectorAll("[data-view]")) {
     const selected = link.dataset.view === state.view;
     if (selected) link.setAttribute("aria-current", "page");
@@ -1555,6 +1557,10 @@ function fromHash() {
   if (Object.hasOwn(views, view)) state.view = view;
   else if (!view) state.view = "workbench";
   renderNavigation();
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  if (view === "agents" && params.has("agent_id") && state.agents.some((row) => row.agent_id === params.get("agent_id"))) {
+    openAgentEditor(params.get("agent_id"));
+  }
 }
 
 for (const dialog of document.querySelectorAll("dialog")) {
