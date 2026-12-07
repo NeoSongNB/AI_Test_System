@@ -414,7 +414,54 @@ dialog::backdrop { background: #13223a70; }
   .dimension-table:not(.many-attempts) thead small { display: none; }
 }
 
-.catalog-grid { display: grid; gap: 16px; }
+.center-nav { display: flex; flex-wrap: wrap; gap: 6px 13px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.center-nav [data-center-tab] { border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--muted); padding: 8px 13px 10px; font-weight: 650; }
+.center-nav [aria-pressed="true"] { border-bottom-color: var(--blue); color: var(--blue); }
+.center-json-entry { margin-left: auto; }
+.center-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 9px 14px; padding: 5px 18px 16px; }
+.center-filters label { flex: 0 1 190px; }
+.center-filters label, .center-form-grid label { min-width: 0; }
+.center-filters input, .center-form-grid input, #center-dialog .stack > input:not([type="file"]) {
+  width: 100%; min-width: 0; min-height: 37px; border: 1px solid #cfd9e8; border-radius: 7px;
+  padding: 7px 10px; background: var(--paper); color: var(--ink);
+}
+.center-table { width: 100%; border-collapse: collapse; text-align: left; }
+.center-table :is(th, td) { padding: 10px 13px; border-top: 1px solid var(--line); vertical-align: middle; text-align: left; }
+.center-table thead th { background: #f7f9fd; color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
+.center-table tbody th { font-weight: 650; min-width: 130px; overflow-wrap: anywhere; }
+.center-table .text-button { min-height: 34px; line-height: 1.35; }
+.center-table .row-meta { font-weight: 400; }
+.center-cell-label { display: none; }
+.center-version { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.center-empty { padding: 18px; color: var(--muted); }
+.center-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; align-items: end; }
+.center-form-grid > button { justify-self: start; }
+#center-dialog { width: min(760px, calc(100vw - 28px)); }
+#center-dialog textarea { min-height: 54px; }
+#center-dialog .table-scroll { border: 1px solid var(--line); border-radius: 7px; }
+#center-dialog .stack { margin-top: 0; }
+.center-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 13px; color: var(--muted); overflow-wrap: anywhere; }
+.center-summary .row-meta { display: inline; }
+.center-details { padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
+.center-details > summary { font-weight: 650; overflow-wrap: anywhere; }
+.center-details > div { padding-top: 9px; }
+.center-details .json-display { max-height: 330px; margin: 0; }
+.center-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 13px; padding: 3px 0; }
+.center-duplicate { color: var(--amber); padding: 8px 10px; border-radius: 7px; background: var(--amber-soft); }
+@media (max-width: 600px) {
+  .center-filters label { flex-basis: calc(50% - 7px); }
+  .center-nav [data-center-tab] { padding-inline: 6px; }
+  .center-json-entry { margin-left: 0; }
+  .center-form-grid { grid-template-columns: minmax(0, 1fr); }
+  #view-catalog .panel-heading { flex-wrap: wrap; }
+  #view-catalog .center-table, #view-catalog .center-table tbody { display: block; }
+  #view-catalog .center-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+  #view-catalog .center-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px 10px; border-top: 1px solid var(--line); }
+  #view-catalog .center-table :is(td, th) { display: block; border: 0; padding: 5px 8px; overflow-wrap: anywhere; }
+  #view-catalog .center-table tbody th { grid-column: 1 / -1; background: transparent; }
+  #view-catalog .center-cell-label { display: block; color: var(--muted); font-size: 12px; }
+  #view-catalog .center-table td:last-child .center-cell-label { display: none; }
+}
 .catalog-table td:last-child { min-width: 178px; }
 .toolbar, .checkbox-line { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .toolbar { justify-content: flex-end; }

@@ -24,6 +24,7 @@ ASSETS = {
     "/project-b": ("index.html", "text/html; charset=utf-8"),
     "/project-b/": ("index.html", "text/html; charset=utf-8"),
     "/project-b/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/project-b/case-center.js": ("case-center.js", "text/javascript; charset=utf-8"),
     "/project-b/styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
 

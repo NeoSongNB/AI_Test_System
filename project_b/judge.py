@@ -144,23 +144,23 @@ class Judge:
             return None
         return cls(endpoint if endpoint.endswith(suffix) else endpoint + suffix, model, key, api)
 
-    def request_payload(self, messages, images):
+    def request_payload(self, messages, images, max_tokens=800):
         if self.api == "responses":
             content = [{"type": "input_text", "text": messages[1]["content"]}]
             content.extend({"type": "input_image", "image_url": url} for url in images)
             return {"model": self.model, "instructions": messages[0]["content"],
                     "input": [{"role": "user", "content": content}], "stream": False, "store": False,
-                    "thinking": {"type": "disabled"}, "max_output_tokens": 800,
+                    "thinking": {"type": "disabled"}, "max_output_tokens": max_tokens,
                     "text": {"format": {"type": "json_object"}}}
         if images:
             content = [{"type": "text", "text": messages[1]["content"]}]
             content.extend({"type": "image_url", "image_url": {"url": url}} for url in images)
             messages = [messages[0], {**messages[1], "content": content}]
-        return {"model": self.model, "messages": messages, "stream": False, "max_tokens": 800,
+        return {"model": self.model, "messages": messages, "stream": False, "max_tokens": max_tokens,
                 "response_format": {"type": "json_object"}}
 
-    def chat(self, messages, images=()):
-        payload = self.request_payload(messages, images)
+    def chat(self, messages, images=(), *, max_tokens=800):
+        payload = self.request_payload(messages, images, max_tokens)
         headers = {"Content-Type": "application/json", "Authorization": "Bearer " + self.key}
         req = urllib.request.Request(self.url, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                      headers=headers, method="POST")
@@ -279,6 +279,7 @@ class Judge:
             data = {"question": case["input"], "expected": case["expected"], "rubric": spec["criterion"],
                     "target": expected_value(spec, case), "check_id": spec["check_id"], "answer": answer,
                     "turns": record["turns"], "allowed_refs": refs}
+            data.update({key: case[key] for key in ("context", "expected_behavior", "expected_outcome") if case.get(key) is not None})
             if images:
                 data = replace_image_values(data, dict(zip(images, image_refs)))
                 data["image_refs"] = image_refs

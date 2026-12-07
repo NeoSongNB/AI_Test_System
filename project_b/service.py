@@ -1,7 +1,6 @@
 
 """Application service for suite runs, rule versions, and activation."""
 
-import hashlib
 import json
 import logging
 import threading
@@ -9,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .agent_registry import AgentRegistry, agent_snapshot, credential
+from .case_center import CaseCenter, standards
 from .catalog import Catalog, suite_definition
 from .checks import DIMENSIONS, EVALUATOR_VERSION, check_definitions, evaluate, evidence
 from .data import identifier, normalize_suite, suite_metadata, text
@@ -18,7 +18,7 @@ from .judge import Judge
 from .regression import compare, compare_runs
 from .reports import build_report, render_report
 from .runner import MODE as EXTERNAL_MODE, execute_case, execution_plan
-from .store import ApiError, atomic_write, conflict, create_run, invalid, is_run_id, lock_directory, missing, now
+from .store import ApiError, atomic_write, conflict, create_run, fields, fingerprint, invalid, is_run_id, lock_directory, missing, now
 from .store import read_json, recover_runs, run_dir, write_json
 
 
@@ -27,19 +27,6 @@ RUN_STATES = ("queued", "running", "completed", "failed")
 RULE_STATES = ("candidate", "active", "archived")
 RECORD_MODE = "records"
 RUN_MODES = (RECORD_MODE, "fixture", EXTERNAL_MODE, "rescore", "live", "offline", "mock")
-
-
-def fields(payload, required, optional=()):
-    if not isinstance(payload, dict) or set(required) - payload.keys() or payload.keys() - set(required) - set(optional):
-        raise invalid("请求字段缺失或包含不支持的字段。")
-
-
-def fingerprint(payload):
-    try:
-        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
-    except (ValueError, RecursionError) as exc:
-        raise invalid("请求包含不支持的 JSON 数值或结构。") from exc
-    return hashlib.sha256(canonical).hexdigest()
 
 
 def replay(receipt, digest):
@@ -74,6 +61,7 @@ class Backend:
         self.runs.mkdir(exist_ok=True)
         self.rules.mkdir(exist_ok=True)
         self.catalog = Catalog(root)
+        self.case_center = CaseCenter(self, root)
         self.agents = AgentRegistry(root)
         self.suites = self.catalog.suites
         for workflow in self.workflows:
@@ -126,6 +114,11 @@ class Backend:
     def ensure_open(self):
         if self.closed:
             raise ApiError(503, "SERVER_STOPPING", "服务正在停止。")
+        self.ensure_catalog_ready()
+
+    def ensure_catalog_ready(self):
+        if self.catalog.journal.exists():
+            raise ApiError(503, "CASE_CENTER_RECOVERY_REQUIRED", "Case 中心有待恢复的写入，请重启服务完成恢复。")
 
     def suite(self, suite_id, version):
         if not isinstance(suite_id, str) or not isinstance(version, str):
@@ -202,10 +195,18 @@ class Backend:
         return self.begin(payload, key, digest, suite, plan, [], judge, EXTERNAL_MODE, repeat,
                           None, agent=(config, secret))
 
-    def start(self, payload, key):
+    def start(self, payload, key, published_only=False):
         digest = fingerprint(payload)
         with self.lock:
             self.ensure_open()
+            has_suite = isinstance(payload, dict) and {"suite_id", "suite_version"} <= payload.keys()
+            if published_only and not has_suite:
+                raise invalid("须选择评测集及其版本。")
+            if has_suite:
+                selected = self.suite(payload["suite_id"], payload["suite_version"])
+                lifecycle = selected.get("lifecycle", "legacy")
+                if lifecycle == "draft" or published_only and lifecycle != "published":
+                    raise conflict("SUITE_NOT_PUBLISHED", "请先发布评测集版本再发起评测。")
             if key in self.receipts:
                 return replay(self.receipts[key], digest)
 
@@ -255,8 +256,10 @@ class Backend:
         receipt = {"digest": digest, "status": 202,
                    "body": {"run_id": run_id, "status_url": f"/api/v1/runs/{run_id}"}}
         case_versions = {case["case_id"]: case["case_version"] for case in suite["cases"] if case["enabled"]}
-        scoring_revision = fingerprint([{"case_id": case["case_id"], "expected": case["expected"], "checks": case["checks"]}
-                                        for case in suite["cases"] if case["enabled"]])
+        snapshot = suite.get("scoring_snapshot")
+        scoring_revision = fingerprint(snapshot or [
+            {"case_id": case["case_id"], "expected": case["expected"], "checks": case["checks"]}
+            for case in suite["cases"] if case["enabled"]])
         kinds = {row.get("data_kind", "submitted") for row in records}
         status = {
             "run_id": run_id, "status": "queued", "data_kind": next(iter(kinds)) if len(kinds) == 1 else "mixed", "suite_id": suite["suite_id"], "suite_title": suite["title"],
@@ -328,7 +331,8 @@ class Backend:
             for identity, changes in scoring.items():
                 if identity not in by_id:
                     raise invalid("scoring 包含未知或禁用的用例。")
-                fields(changes, (), ("expected", "checks", "rubric", "guard_for", "explainability"))
+                fields(changes, (), ("expected", "checks", "rubric", "guard_for", "explainability",
+                                     "expected_behavior", "expected_outcome"))
                 if "explainability" not in changes and "explainability" in by_id[identity]:
                     inherit[identity] = dict(by_id[identity])
                     by_id[identity].pop("explainability")
@@ -338,6 +342,9 @@ class Backend:
                 if case["case_id"] in inherit:
                     inherit_metadata(inherit[case["case_id"]], case)
             normalized.update({key: suite[key] for key in ("created_at", "updated_at", "catalog_case_ids")})
+            if "scoring_snapshot" in suite:
+                normalized["scoring_snapshot"] = {**suite["scoring_snapshot"],
+                                                  "cases": [standards(case) for case in normalized["cases"]]}
             judge = self.configure_judge(normalized, payload)
             return self.begin(payload, key, digest, normalized, records, raw, judge, "rescore", repeat,
                               source.get("rule_version_id"), source=source)

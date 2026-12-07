@@ -7,6 +7,32 @@ from .checks import CHECKS, DIMENSIONS, check_definition
 from .store import ApiError, invalid
 
 
+SCOPES = ("end_to_end", "process")
+CASE_TYPES = ("good", "bad", "challenge")
+CLASSIFICATION = ("scenario", "evaluation_scope", "case_type", "tags")
+SUITE_FIELDS = ("suite_id", "suite_version", "title", "description", "domain", *CLASSIFICATION)
+
+
+def classification(payload):
+    scope = payload.get("evaluation_scope", "end_to_end")
+    kind = payload.get("case_type", "good")
+    tags = payload.get("tags", [])
+    if scope not in SCOPES or kind not in CASE_TYPES:
+        raise invalid("评测范围须为 end_to_end 或 process，样本类型须为 good、bad 或 challenge。")
+    if not isinstance(tags, list) or len(tags) > 32 or not all(text(tag) for tag in tags):
+        raise invalid("tags 须为最多 32 个非空文本的列表。")
+    return {"scenario": description(payload.get("scenario", payload.get("domain", "")), "业务场景"),
+            "evaluation_scope": scope, "case_type": kind, "tags": list(dict.fromkeys(tag.strip() for tag in tags))}
+
+
+def structured_field(payload, key, default, limit, expected_type=None):
+    value = payload.get(key, default)
+    if expected_type is not None and not isinstance(value, expected_type):
+        raise invalid(f"{key} 须为 JSON 对象。")
+    json_value(value, limit, key)
+    return value
+
+
 def text(value):
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 512
 
@@ -72,7 +98,7 @@ def normalize_explainability(value, checks, case_id):
 
 
 def normalize_suite(payload):
-    allowed = {"suite_id", "suite_version", "version", "title", "name", "description", "domain", "cases"}
+    allowed = {*SUITE_FIELDS, "version", "name", "cases"}
     if not isinstance(payload, dict) or payload.keys() - allowed:
         raise invalid("测试集包含不支持的字段。")
     suite_id, cases = payload.get("suite_id"), payload.get("cases")
@@ -91,13 +117,15 @@ def normalize_suite(payload):
     return {"suite_id": suite_id, "suite_version": version, "title": title.strip(),
             "description": description(payload.get("description", ""), "description"),
             "domain": description(payload.get("domain", ""), "domain"), "workflow": "agent-" + suite_id,
+            **classification(payload),
             "cases": [{**case, "input_ref": f"{suite_id}@{version}/{case['case_id']}"} for case in case_rows]}
 
 
 def normalize_case(case):
     required = {"case_id", "title"}
     optional = {"description", "input", "turns", "expected", "checks", "tags", "enabled",
-                "rubric", "guard_for", "case_version", "explainability"}
+                "rubric", "guard_for", "case_version", "explainability", *CLASSIFICATION,
+                "context", "environment", "expected_behavior", "expected_outcome", "rubric_refs", "provenance"}
     if not isinstance(case, dict) or required - case.keys() or case.keys() - required - optional:
         raise invalid("用例缺少 case_id 或 title，或包含不支持的字段。")
     identity, title = case["case_id"], case["title"]
@@ -155,10 +183,24 @@ def normalize_case(case):
     tags, enabled = case.get("tags", []), case.get("enabled", True)
     if not isinstance(tags, list) or len(tags) > 32 or not all(text(tag) for tag in tags) or type(enabled) is not bool:
         raise invalid("tags 须为文本列表，enabled 须为布尔值。")
+    environment = structured_field(case, "environment", {}, 64 * 1024, dict)
+    if "public" in environment and not isinstance(environment["public"], dict):
+        raise invalid("environment.public 须为 JSON 对象。")
+    refs = case.get("rubric_refs", [])
+    if not isinstance(refs, list) or len(refs) > 20 or any(
+        not isinstance(ref, dict) or set(ref) != {"rule_version_id"} or not identifier(ref["rule_version_id"])
+        for ref in refs
+    ) or len({ref["rule_version_id"] for ref in refs}) != len(refs):
+        raise invalid("rubric_refs 须为唯一的 {rule_version_id} 引用列表，最多 20 项。")
     result = {"case_id": identity, "case_version": version, "title": title.strip(),
             "description": description(case.get("description", ""), "description"),
             "input": question, "turns": turns, "expected": expected, "checks": clean_checks,
-            "tags": tags, "enabled": enabled, "guard_for": guards}
+            **classification(case), "enabled": enabled, "guard_for": guards,
+            "context": structured_field(case, "context", {}, 64 * 1024, dict),
+            "environment": environment,
+            "expected_behavior": structured_field(case, "expected_behavior", None, 64 * 1024),
+            "expected_outcome": structured_field(case, "expected_outcome", None, 64 * 1024),
+            "rubric_refs": refs, "provenance": structured_field(case, "provenance", {}, 64 * 1024, dict)}
     if "explainability" in case:
         result["explainability"] = normalize_explainability(case["explainability"], clean_checks, identity)
     return result
@@ -166,5 +208,7 @@ def normalize_case(case):
 
 def suite_metadata(suite):
     keys = ("suite_id", "suite_version", "workflow", "title", "description", "domain", "created_at", "updated_at")
-    return {**{key: suite[key] for key in keys}, "name": suite["title"], "version": suite["suite_version"],
+    return {**{key: suite[key] for key in keys}, **classification(suite),
+            "lifecycle": suite.get("lifecycle", "legacy"), "published_at": suite.get("published_at"),
+            "base_version": suite.get("base_version"), "name": suite["title"], "version": suite["suite_version"],
             "case_count": len(suite["cases"]), "case_ids": [case["case_id"] for case in suite["cases"]]}

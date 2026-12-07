@@ -7,6 +7,7 @@
   <title>项目 B · Agent 评测台</title>
   <link rel="stylesheet" href="/project-b/styles.css">
   <script src="/project-b/app.js" defer></script>
+  <script src="/project-b/case-center.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到工作区</a>
@@ -20,7 +21,7 @@
       <nav class="navigation" aria-label="主导航">
         <a href="#workbench" data-view="workbench" aria-current="page"><span aria-hidden="true">⊞</span>评测工作台</a>
         <a href="#agents" data-view="agents"><span aria-hidden="true">◇</span>Agent 管理</a>
-        <a href="#catalog" data-view="catalog"><span aria-hidden="true">▤</span>测试集管理</a>
+        <a href="#catalog" data-view="catalog"><span aria-hidden="true">▤</span>Case 中心</a>
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
       </nav>
@@ -131,32 +132,36 @@
         </section>
 
         <section id="view-catalog" aria-labelledby="page-title" hidden>
-          <div class="catalog-grid">
-            <section class="panel">
-              <div class="panel-heading">
-                <h2>测试集与版本</h2>
-                <button type="button" class="button primary" data-action="create-suite">创建测试集</button>
-              </div>
-              <div class="table-scroll">
-                <table class="catalog-table">
-                  <thead><tr><th scope="col">名称</th><th scope="col">版本</th><th scope="col">用例</th><th scope="col">操作</th></tr></thead>
-                  <tbody id="catalog-suites"></tbody>
-                </table>
-              </div>
-            </section>
-            <section class="panel">
-              <div class="panel-heading">
-                <h2>用例库</h2>
-                <button type="button" class="button secondary" data-action="create-case">创建用例</button>
-              </div>
-              <div class="table-scroll">
-                <table class="catalog-table">
-                  <thead><tr><th scope="col">用例</th><th scope="col">版本</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-                  <tbody id="catalog-cases"></tbody>
-                </table>
-              </div>
-            </section>
+          <div class="center-nav" role="group" aria-label="Case 中心功能">
+            <button type="button" data-center-tab="suites" aria-controls="center-suites" aria-pressed="true">评测集管理</button>
+            <button type="button" data-center-tab="cases" aria-controls="center-cases" aria-pressed="false">Case 构建</button>
+            <button type="button" data-center-tab="mining" aria-controls="center-mining" aria-pressed="false">Case 挖掘</button>
+            <button type="button" class="text-button center-json-entry" data-action="create-case">直接编辑 Case JSON</button>
           </div>
+          <section class="panel" id="center-suites" aria-label="评测集管理">
+            <div class="panel-heading"><h2>评测集与版本</h2><div class="toolbar">
+              <button type="button" class="button secondary" data-center="import-suite">导入 JSON</button>
+              <button type="button" class="button primary" data-center="create-suite">创建评测集</button>
+            </div></div>
+            <div class="center-filters" id="center-suite-filters"></div>
+            <div class="table-scroll" id="center-suite-table"></div>
+          </section>
+          <section class="panel" id="center-cases" aria-label="Case 构建" hidden>
+            <div class="panel-heading"><h2>Case 库</h2><div class="toolbar">
+              <button type="button" class="button secondary" data-center="import-case">导入 JSON</button>
+              <button type="button" class="button secondary" data-center="generate">AI 辅助生成</button>
+              <button type="button" class="button primary" data-center="create-case">手动创建</button>
+            </div></div>
+            <div class="table-scroll" id="center-case-table"></div>
+          </section>
+          <section class="panel" id="center-mining" aria-label="Case 挖掘" hidden>
+            <div class="panel-heading"><h2>候选池</h2><div class="toolbar">
+              <button type="button" class="button secondary" data-center="import-record">导入外部记录</button>
+              <button type="button" class="button primary" data-center="mine-run">从运行提取</button>
+            </div></div>
+            <div class="center-filters" id="center-mining-filters"></div>
+            <div class="table-scroll" id="center-candidate-table"></div>
+          </section>
         </section>
 
         <section id="view-agents" aria-labelledby="page-title" hidden>
@@ -237,6 +242,15 @@
     </form>
   </dialog>
 
+  <dialog id="center-dialog" aria-labelledby="center-title">
+    <form id="center-form">
+      <div class="dialog-heading"><h2 id="center-title"></h2><button type="button" class="close-dialog" data-close="center-dialog" aria-label="关闭">×</button></div>
+      <div class="stack" id="center-dialog-body"></div>
+      <p class="dialog-error" id="center-error" role="alert" hidden></p>
+      <div class="dialog-actions" id="center-dialog-actions"></div>
+    </form>
+  </dialog>
+
   <dialog id="catalog-dialog" aria-labelledby="catalog-title">
     <form id="catalog-form">
       <div class="dialog-heading"><h2 id="catalog-title"></h2><button type="button" class="close-dialog" data-close="catalog-dialog" aria-label="关闭">×</button></div>
@@ -275,6 +289,8 @@
         <div class="stack" id="run-external" hidden>
           <label class="stack">Agent<select id="run-agent"></select></label>
           <label class="stack">Agent 配置版本<select id="run-agent-version"></select></label>
+        </div>
+        <div class="stack" id="run-suite-fields" hidden>
           <label class="stack">测试集<select id="run-suite-id"></select></label>
           <label class="stack">测试集版本<select id="run-suite-version"></select></label>
         </div>

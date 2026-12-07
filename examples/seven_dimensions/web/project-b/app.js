@@ -15,7 +15,7 @@ const labels = {
 const views = {
   workbench: ["Agent 评测工作台", "选择测试集，执行 Agent 或导入记录，查看七维结果。"],
   agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
-  catalog: ["测试集管理", "编写用例与评分标准，固定版本后用于评测。"],
+  catalog: ["Case 中心", "构建用例、审核执行样本，并发布可复用的评测集。"],
   history: ["运行历史", "按套题查看每次评测使用的规则与执行状态。"],
   versions: ["规则版本", "查看当前生效版本、候选规则及其验证依据。"],
 };
@@ -80,7 +80,7 @@ class RequestError extends Error {
 }
 
 async function api(path, payload, key, method = payload === undefined ? "GET" : "POST") {
-  const options = { method, signal: AbortSignal.timeout(10000) };
+  const options = { method, signal: AbortSignal.timeout(path === "/case-center/cases/generate" ? 65000 : 10000) };
   if (payload !== undefined) {
     options.headers = { "Content-Type": "application/json" };
     if (key) options.headers["Idempotency-Key"] = key;
@@ -180,8 +180,8 @@ function syncControls() {
   for (const control of document.querySelectorAll("dialog button, dialog textarea, dialog input, dialog select")) {
     control.disabled = busy || (control.id === "import-submit" && !state.imported);
   }
-  if (state.runForm && $("run-dialog").open && !state.runForm.report) $("run-submit").disabled = busy || !state.suites.length;
-  for (const control of document.querySelectorAll("[data-action]")) {
+  if (state.runForm && $("run-dialog").open && !state.runForm.report) $("run-submit").disabled = busy || !runSuites().length;
+  for (const control of document.querySelectorAll("[data-action], [data-center], [data-center-tab]")) {
     control.disabled = busy;
   }
 }
@@ -576,6 +576,7 @@ function renderEvidence() {
   const wideTable = attempts.length > 2 ? " many-attempts" : "";
   const controls = `<div class="explanation-toolbar">
     ${evaluated ? `<label class="trajectory-attempt">执行次数 <select id="trajectory-attempt">${attempts.map((a,i)=>`<option value="${a.repeat_index ?? i}" ${(a.repeat_index ?? i) === state.detailRepeat ? "selected" : ""}>${attemptLabel(a,i)}</option>`).join("")}</select></label>` : ""}
+    ${evaluated && ["external_http", "submitted"].includes(selected?.data_kind) && state.report?.run_id ? '<button type="button" class="text-button" data-center="mine-current">加入 Case 候选池</button>' : ""}
     <div class="trajectory-views" role="group" aria-label="检查项目展示方式"><button type="button" data-check-mode="cards" aria-pressed="${state.checkMode === "cards"}">检查卡片</button><button type="button" data-check-mode="list" aria-pressed="${state.checkMode === "list"}">检查列表</button></div>
     <label class="filter">判定 <select id="check-filter"><option value="all">全部</option>${checkStatuses.map(s=>`<option value="${s}" ${s === state.checkFilter ? "selected" : ""}>${label(s)}</option>`).join("")}</select></label>
     <label class="filter">搜索 <input type="search" id="check-search" value="${e(state.checkSearch)}" placeholder="名称 / ID / 字段"></label></div>`;
@@ -816,7 +817,7 @@ function render() {
   renderComparison();
   renderHistory();
   renderVersions();
-  renderCatalog();
+  if (typeof renderCaseCenter === "function") renderCaseCenter();
   renderAgents();
   syncControls();
 }
@@ -1081,7 +1082,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (state.busy) return;
-  const { action: kind, id } = target.dataset;
+  const { action: kind, id, version } = target.dataset;
   if (kind === "dimension") {
     const details = $(target.getAttribute("aria-controls"));
     details.hidden = !details.hidden;
@@ -1090,9 +1091,9 @@ document.addEventListener("click", (event) => {
     target.setAttribute("aria-expanded", String(!details.hidden));
     return;
   }
-  if (["create-suite", "edit-suite", "version-suite", "delete-suite", "suite-history", "open-suite",
-       "create-case", "edit-case", "version-case", "detail-case"].includes(kind)) {
-    handleCatalog(kind, id);
+  if (["create-case", "edit-case", "version-case", "detail-case"].includes(kind)) {
+    if (version && $("center-dialog").open) $("center-dialog").close();
+    handleCatalog(kind, id, version);
     return;
   }
   if (kind === "create-agent" || kind === "edit-agent") {
@@ -1148,27 +1149,7 @@ async function reloadCatalog(preferred = state.suite) {
 }
 
 function catalogButton(kind, id, label) {
-  return '<button class="text-button" type="button" data-action="' + kind + '" data-id="' +
-    e(id) + '">' + label + "</button>";
-}
-
-function renderCatalog() {
-  const suiteRows = state.suites.map((suite) => {
-    const id = suiteKey(suite);
-    return "<tr><td><strong>" + e(suite.title) + '</strong><code class="row-meta">' + e(suite.suite_id) +
-      '</code></td><td>v' + e(suite.suite_version) + "</td><td>" + e(suite.case_count) +
-      '</td><td><div class="toolbar">' + catalogButton("open-suite", id, "查看用例") + catalogButton("suite-history", id, "使用历史") +
-      catalogButton("edit-suite", id, "编辑") + catalogButton("version-suite", id, "新版本") +
-      catalogButton("delete-suite", id, "删除") + "</div></td></tr>";
-  });
-  const caseRows = state.catalogCases.map(({ definition: item, frozen }) =>
-    "<tr><td><strong>" + e(item.title) + '</strong><code class="row-meta">' + e(item.case_id) +
-    "</code></td><td>v" + e(item.case_version) + "</td><td>" + (frozen ? "已冻结" : "草稿") +
-    '</td><td><div class="toolbar">' + catalogButton("detail-case", item.case_id, "查看标准") +
-    catalogButton(frozen ? "version-case" : "edit-case", item.case_id, frozen ? "新版本" : "编辑") +
-    "</div></td></tr>");
-  $("catalog-suites").innerHTML = suiteRows.join("") || '<tr><td colspan="4" class="empty-cell">创建或导入测试集。</td></tr>';
-  $("catalog-cases").innerHTML = caseRows.join("") || '<tr><td colspan="4" class="empty-cell">创建用例后，可按 ID 添加到测试集。</td></tr>';
+  return `<button class="text-button" type="button" data-action="${e(kind)}" data-id="${e(id)}">${e(label)}</button>`;
 }
 
 function showCatalog({ path, method = "POST", title, help, value, readOnly = false }) {
@@ -1223,12 +1204,7 @@ $("catalog-preview").addEventListener("click", ({target})=>{
   $("catalog-error").hidden = true;
 });
 
-function handleCatalog(kind, id) {
-  if (kind === "create-suite") {
-    showCatalog({ path: "/suites", title: "创建测试集", help: "case_ids 填写用例库 ID。也可先保存空测试集。",
-      value: { suite_id: "", name: "", description: "", domain: "", case_ids: [] } });
-    return;
-  }
+function handleCatalog(kind, id, version) {
   if (kind === "create-case") {
     showCatalog({ path: "/cases", title: "创建用例", help: "用 expected 和 checks 填写评分标准。多轮输入使用 turns。",
       value: { case_id: "", title: "", input: { message: "" }, expected: {},
@@ -1238,7 +1214,7 @@ function handleCatalog(kind, id) {
   if (kind.endsWith("-case")) {
     action(async () => {
       const path = "/cases/" + escId(id);
-      const item = await api(path);
+      const item = await api(path + (version ? "?" + query({ version }) : ""));
       if (kind === "detail-case") {
         showCatalog({ path, method: "GET", title: "用例与评分标准", help: item.frozen ? "已冻结的用例版本。" : "草稿用例。",
           value: item.definition, readOnly: true });
@@ -1253,35 +1229,7 @@ function handleCatalog(kind, id) {
     });
     return;
   }
-  const suite = state.suites.find((item) => suiteKey(item) === id);
-  if (!suite) return;
-  if (kind === "suite-history" || kind === "open-suite") {
-    action(async () => {
-      await selectSuite(suite, kind === "suite-history");
-      navigate(kind === "open-suite" ? "workbench" : "history");
-    });
-    return;
-  }
-  const path = "/suites/" + escId(suite.suite_id);
-  if (kind === "delete-suite") {
-    showCatalog({ path: path + "?" + query({ version: suite.suite_version }), method: "DELETE", title: "删除测试集版本",
-      help: "删除 " + suite.title + " v" + suite.suite_version + "。已被运行引用的版本无法删除。" });
-    return;
-  }
-  action(async () => {
-    const detail = await api(path + "?" + query({ version: suite.suite_version }));
-    const versions = detail.versions;
-    const editing = kind === "edit-suite";
-    const frozen = editing && detail.run_count > 0;
-    const latest = versions.reduce((largest, item) => Math.max(largest, Number(item.suite_version)), 0);
-    showCatalog({ path: path + (editing ? "" : "/versions"), method: editing ? "PUT" : "POST",
-      title: frozen ? "测试集版本详情" : editing ? "编辑测试集版本" : "创建测试集版本",
-      help: frozen ? "已被运行引用。可创建新版本继续编辑。" : "可填写 case_ids 引用用例库，或填写 cases 保存内嵌定义。",
-      value: frozen ? detail : { version: editing ? suite.suite_version : String(latest + 1),
-        ...(!editing ? { base_version: suite.suite_version } : {}),
-        name: detail.name, description: detail.description, domain: detail.domain },
-      readOnly: frozen });
-  });
+
 }
 
 $("catalog-form").addEventListener("submit", (event) => {
@@ -1427,9 +1375,13 @@ function renderAgentEvidence(report) {
   $("agent-evidence-rows").innerHTML = rows.join("");
 }
 
+function runSuites() {
+  return state.suites.filter((suite) => state.runForm?.publishedOnly ? suite.lifecycle === "published" : suite.lifecycle !== "draft");
+}
+
 function syncSuiteVersions(preferred) {
   const id = $("run-suite-id").value;
-  const versions = state.suites.filter((suite) => suite.suite_id === id);
+  const versions = runSuites().filter((suite) => suite.suite_id === id);
   $("run-suite-version").innerHTML = versions.map((suite) =>
     `<option value="${e(suite.suite_version)}">v${e(suite.suite_version)}</option>`).join("");
   if (versions.some((suite) => suite.suite_version === preferred)) $("run-suite-version").value = preferred;
@@ -1447,13 +1399,20 @@ async function syncAgentVersions(preferred) {
 function syncRunInputs() {
   const normal = !state.runForm.report;
   const external = normal && $("run-mode").value === "external_http";
+  const chooseSuite = normal && (external || state.runForm.publishedOnly || !state.runForm.suite);
   $("run-external").hidden = !external;
+  $("run-suite-fields").hidden = !chooseSuite;
   $("run-file-fields").hidden = external;
-  $("run-suite").hidden = external;
+  $("run-suite").hidden = chooseSuite;
   $("run-file").required = normal && !external;
-  for (const id of ["run-agent", "run-agent-version", "run-suite-id", "run-suite-version"]) {
-    $(id).required = external;
-  }
+  for (const id of ["run-agent", "run-agent-version"]) $(id).required = external;
+  for (const id of ["run-suite-id", "run-suite-version"]) $(id).required = chooseSuite;
+}
+
+function getRunSuite() {
+  return $("run-suite-fields").hidden ? state.runForm.suite : {
+    suite_id: $("run-suite-id").value, suite_version: $("run-suite-version").value,
+  };
 }
 
 function showRunPreview(preview) {
@@ -1464,7 +1423,7 @@ function showRunPreview(preview) {
 }
 
 async function loadRunPreview() {
-  const selected = $("run-mode").value === "external_http" ? {suite_id:$("run-suite-id").value,suite_version:$("run-suite-version").value} : state.runForm?.suite;
+  const selected = getRunSuite();
   if (!selected?.suite_id || !selected.suite_version) { showRunPreview(null); return; }
   const preview = await api(`/suites/${escId(selected.suite_id)}/versions/${escId(selected.suite_version)}/preview`);
   state.runForm.preview = preview;
@@ -1492,17 +1451,19 @@ function syncJudgeOptions() {
   $("run-judge-help").hidden = !enabled;
 }
 
-function openRunForm(report = null, mode = "records") {
-  if (!state.suite && !report) mode = "external_http";
-  state.runForm = { report, suite: state.suite, key: null, digest: null };
+function openRunForm(report = null, mode = "records", published = null) {
+  const selected = published || (state.suite?.lifecycle !== "draft" ? state.suite : null);
+  if (!selected && !report) mode = "external_http";
+  state.runForm = { report, suite: selected, publishedOnly: !!published, key: null, digest: null };
   $("run-form").reset();
   $("run-inputs").hidden = !!report;
   $("run-mode").value = mode;
-  const suites = Array.from(new Map(state.suites.map((suite) => [suite.suite_id, suite.title])));
+  $("run-import-suite").hidden = !!published;
+  const suites = Array.from(new Map(runSuites().map((suite) => [suite.suite_id, suite.title])));
   $("run-suite-id").innerHTML = suites.map(([id, title]) =>
     `<option value="${e(id)}">${e(title)}</option>`).join("");
-  if (state.suite) $("run-suite-id").value = state.suite.suite_id;
-  syncSuiteVersions(state.suite?.suite_version);
+  if (selected) $("run-suite-id").value = selected.suite_id;
+  syncSuiteVersions(selected?.suite_version);
   $("run-agent").innerHTML = state.agents.map((agent) =>
     `<option value="${e(agent.agent_id)}">${e(agent.name)} (${e(label(agent.adapter_type))})</option>`).join("")
     || '<option value="">请先注册 Agent</option>';
@@ -1516,7 +1477,7 @@ function openRunForm(report = null, mode = "records") {
   $("run-title").textContent = report ? "重新评分" : "开始评测";
   $("run-submit").textContent = report ? "重新评分" : "开始评测";
   $("run-suite").textContent = report ? "来源运行 " + short(report.run_id)
-    : state.suite ? state.suite.title + " v" + state.suite.suite_version : "尚未选择测试集";
+    : selected ? selected.title + " v" + selected.suite_version : "尚未选择测试集";
   syncJudgeOptions();
   $("run-dialog").showModal();
   if (!report) action(async()=>{if(mode === "external_http") await syncAgentVersions(state.selectedAgent?.version); await loadRunPreview();}, { target: "run-error" });
@@ -1533,7 +1494,7 @@ $("run-form").addEventListener("submit", (event) => {
     const model = $("run-model").value.trim();
     const payload = { judge_profile: judge ? "llm" : "off" };
     if (judge && model) payload.judge_model = model;
-    let path = "/runs";
+    let path = context.publishedOnly ? "/case-center/runs" : "/runs";
     if (context.report) {
       path += "/" + escId(context.report.run_id) + "/rescore";
       const value = $("run-scoring").value.trim();
@@ -1546,7 +1507,8 @@ $("run-form").addEventListener("submit", (event) => {
         agent_config_version: $("run-agent-version").value, suite_id: $("run-suite-id").value,
         suite_version: $("run-suite-version").value, repeat_count: Number($("run-repeat").value) });
     } else {
-      if (!context.suite) throw new RequestError("请先导入套题。");
+      const suite = getRunSuite();
+      if (!suite?.suite_id || !suite.suite_version) throw new RequestError("请先选择评测集版本。");
       const file = $("run-file").files[0];
       if (!file || file.size > 1024 * 1024) throw new RequestError("请选择不超过 1 MiB 的 JSON 文件。");
       let parsed;
@@ -1557,13 +1519,13 @@ $("run-form").addEventListener("submit", (event) => {
       const rows = Array.isArray(parsed) ? parsed : parsed?.[field];
       if (!Array.isArray(rows)) throw new RequestError("文件须包含 " + field + " 数组。");
       if (!Array.isArray(parsed)) {
-        if (Object.hasOwn(parsed, "suite_id") && parsed.suite_id !== context.suite.suite_id
-            || Object.hasOwn(parsed, "suite_version") && parsed.suite_version !== context.suite.suite_version) {
+        if (Object.hasOwn(parsed, "suite_id") && parsed.suite_id !== suite.suite_id
+            || Object.hasOwn(parsed, "suite_version") && parsed.suite_version !== suite.suite_version) {
           throw new RequestError("文件中的测试集或版本与所选版本不一致。");
         }
         if (mode === "records" && parsed.rule_version_id != null) payload.rule_version_id = parsed.rule_version_id;
       }
-      Object.assign(payload, { suite_id: context.suite.suite_id, suite_version: context.suite.suite_version,
+      Object.assign(payload, { suite_id: suite.suite_id, suite_version: suite.suite_version,
         mode, repeat_count: Number($("run-repeat").value), [field]: rows });
     }
     const digest = JSON.stringify(payload);

@@ -52,6 +52,12 @@ def combine_metrics(results):
     return metrics
 
 
+def agent_input(case, value, session_id, history):
+    return {"case": {"input": case["input"], "context": case.get("context", {}),
+                     "environment": case.get("environment", {}).get("public", {})},
+            "turn": {"input": value}, "session_id": session_id, "history": history}
+
+
 def execute_case(plan, case, suite, config, secret, submitted):
     session_id = uuid4().hex
     start = monotonic()
@@ -63,8 +69,7 @@ def execute_case(plan, case, suite, config, secret, submitted):
         if monotonic() >= deadline:
             break
         started_turn = monotonic()
-        context = {"case": {"input": case["input"]}, "turn": {"input": value},
-                   "session_id": session_id, "history": history}
+        context = agent_input(case, value, session_id, history)
         adapter = ADAPTERS[config["adapter_type"]](config, secret, deadline, lambda identity: submitted(index, identity))
         try:
             prepared = adapter.prepare(context)

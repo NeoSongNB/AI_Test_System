@@ -7,9 +7,11 @@ import re
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from .data import version_id
+from .case_center import REVIEW_STATES, SOURCES
+from .case_generation import generate
+from .data import CASE_TYPES, SCOPES, normalize_case, version_id
 from .service import RULE_STATES, RUN_MODES, RUN_STATES, paginate
-from .store import ApiError, invalid, missing
+from .store import ApiError, conflict, invalid, missing
 
 
 LOGGER = logging.getLogger(__name__)
@@ -23,6 +25,8 @@ CATALOG_SUITE_PATH = re.compile(r"/suites/([^/]+)(?:/(cases|versions))?")
 CATALOG_CASE_PATH = re.compile(r"/cases/([^/]+)")
 AGENT_PATH = re.compile(r"/agents/([^/]+)(?:/(versions)(?:/([^/]+))?)?")
 RULE_PATH = re.compile(r"/rule-versions/([^/]+)(/activate)?")
+CENTER_SUITE = re.compile(r"/suites/([^/]+)/versions(?:/([^/]+)(?:/(publish|members|export|diff))?)?")
+CENTER_CANDIDATE = re.compile(r"/candidates/([a-f0-9]{32})")
 
 
 def parameters(query, allowed=()):
@@ -78,6 +82,83 @@ def request_key(handler):
     if len(keys) != 1 or not KEY_PATTERN.fullmatch(keys[0]):
         raise invalid("写请求需要一个有效的 Idempotency-Key。")
     return keys[0]
+
+
+def center_read(center, path, query):
+    if path == "/suites":
+        args = parameters(query, ("scenario", "evaluation_scope", "case_type", "tag", "lifecycle", "offset", "limit"))
+        choice(args, "evaluation_scope", SCOPES)
+        choice(args, "case_type", CASE_TYPES)
+        choice(args, "lifecycle", ("legacy", "draft", "published"))
+        pagination = page(args)
+        return paginate(center.list_suites(args), *pagination)
+    if path == "/candidates":
+        args = parameters(query, ("status", "source", "offset", "limit"))
+        choice(args, "status", REVIEW_STATES)
+        choice(args, "source", SOURCES)
+        pagination = page(args)
+        return paginate(center.list_candidates(args), *pagination)
+    if match := CENTER_CANDIDATE.fullmatch(path):
+        parameters(query)
+        return center.candidate_detail(match[1])
+    if match := CATALOG_CASE_PATH.fullmatch(path):
+        args = parameters(query, ("version",))
+        return normalize_case(center.catalog.case(match[1], args.get("version"))["definition"])
+    if match := CENTER_SUITE.fullmatch(path):
+        identity, version, operation = match.groups()
+        if operation == "diff":
+            return center.suite_diff(identity, parameters(query, ("base_version",)).get("base_version"), version)
+        parameters(query)
+        if operation == "members":
+            return center.suite_members(identity, version)
+        if operation == "export":
+            return center.suite_export(identity, version)
+        if version and operation is None:
+            center.suite(identity, version)
+            return center.catalog.suite_detail(identity, version, center.backend.run_statuses())
+    raise missing("接口")
+
+
+def center_write(backend, path, handler, query):
+    parameters(query)
+    if handler.command not in ("POST", "PUT"):
+        raise missing("接口")
+    payload = read_body(handler)
+    if path == "/cases/generate" and handler.command == "POST":
+        with backend.lock:
+            backend.ensure_open()
+        return generate(payload)
+    center = backend.case_center
+    with backend.lock:
+        backend.ensure_open()
+        if handler.command == "PUT":
+            if match := CENTER_CANDIDATE.fullmatch(path):
+                return center.review(match[1], payload)
+            if (match := CENTER_SUITE.fullmatch(path)) and match[3] == "members":
+                return center.change_members(match[1], match[2], payload)
+            if (match := CENTER_SUITE.fullmatch(path)) and match[2] and match[3] is None:
+                if not isinstance(payload, dict):
+                    raise invalid("评测集须为对象。")
+                if center.suite(match[1], match[2]).get("lifecycle") != "draft":
+                    raise conflict("SUITE_NOT_DRAFT", "请派生草稿后再编辑。")
+                return center.catalog.change_suite(match[1], {**payload, "version": match[2]},
+                                                   backend.run_statuses(), managed=True)
+        else:
+            if path in ("/suites", "/suites/validate"):
+                return center.create_suite(payload, validate=path.endswith("/validate"))
+            if path in ("/cases/import", "/cases/validate"):
+                return center.case_batch(payload, validate=path.endswith("/validate"))
+            if path == "/candidates":
+                return center.add_candidate(payload)
+            if path == "/runs":
+                return backend.start(payload, request_key(handler), published_only=True)
+            if match := CENTER_SUITE.fullmatch(path):
+                if match[3] == "publish":
+                    return center.publish(match[1], match[2], payload)
+                if match[2] is None:
+                    return center.catalog.change_suite(match[1], payload, backend.run_statuses(), new_version=True,
+                                                       managed=True)
+    raise missing("接口")
 
 
 def read_route(backend, path, query):
@@ -208,12 +289,18 @@ def dispatch(handler, path):
         if backend is None:
             raise missing("接口")
         query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True, max_num_fields=20)
+        center_prefix = "/case-center/"
+        center_path = resource[len(center_prefix) - 1:] if resource.startswith(center_prefix) else None
         if handler.command == "GET":
             with backend.lock:
-                payload = read_route(backend, resource, query)
+                backend.ensure_catalog_ready()
+                payload = center_read(backend.case_center, center_path, query) if center_path else read_route(backend, resource, query)
             status = 200
         else:
-            status, payload = write_route(backend, resource, handler, query)
+            with backend.lock:
+                backend.ensure_catalog_ready()
+            status, payload = (center_write(backend, center_path, handler, query) if center_path
+                               else write_route(backend, resource, handler, query))
     except ApiError as exc:
         status, payload = exc.status, exc.body
     except ValueError:

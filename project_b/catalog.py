@@ -2,23 +2,25 @@
 
 from datetime import datetime, timezone
 
-from .data import identifier, normalize_case, normalize_suite, suite_metadata, version_id
+from .data import SUITE_FIELDS, classification, identifier, normalize_case, normalize_suite, suite_metadata, version_id
 from .store import conflict, invalid, missing, now, read_json, write_json
 
 
 def suite_definition(suite):
-    keys = ("suite_id", "suite_version", "title", "description", "domain")
-    return {**{key: suite[key] for key in keys}, "cases": [
+    return {**{key: suite[key] for key in SUITE_FIELDS if key in suite}, "cases": [
         {key: value for key, value in case.items() if key != "input_ref"} for case in suite["cases"]
     ]}
 
 
 class Catalog:
     def __init__(self, root):
+        self.root = root
         self.suite_directory = root / "suite-catalog"
         self.case_directory = root / "cases"
         self.suite_directory.mkdir(exist_ok=True)
         self.case_directory.mkdir(exist_ok=True)
+        self.journal = root / ".case-center-transaction.json"
+        self.recover_transaction()
         self.suites = {}
         for path in (root / "suites").glob("suite-*.json"):
             suite = normalize_suite(read_json(path))
@@ -30,6 +32,20 @@ class Catalog:
         self.cases = {}
         for path in sorted(self.case_directory.glob("*.json")):
             self.cases[path.stem] = read_json(path)
+
+    def recover_transaction(self):
+        if self.journal.exists():
+            for name, value in read_json(self.journal).items():
+                write_json(self.root / name, value)
+            self.journal.unlink()
+
+    def commit(self, files):
+        if len(files) == 1:
+            path, value = next(iter(files.items()))
+            write_json(self.root / path, value)
+        else:
+            write_json(self.journal, files)
+            self.recover_transaction()
 
     def replace_index(self, suite_id, versions):
         for identity in list(self.suites):
@@ -57,23 +73,37 @@ class Catalog:
                 number = status["suite_version"]
                 counts[number] = counts.get(number, 0) + 1
         return {**suite_metadata(selected), "run_count": counts.get(selected["suite_version"], 0),
-                "versions": [{**suite_metadata(row), "run_count": counts.get(ver, 0), "frozen": ver in counts}
+                "versions": [{**suite_metadata(row), "run_count": counts.get(ver, 0),
+                              "frozen": ver in counts or row.get("lifecycle") == "published"}
                              for ver, row in sorted(versions.items(), key=lambda item: int(item[0]), reverse=True)]}
 
     def resolve_suite(self, payload):
         if not isinstance(payload, dict):
             raise invalid("测试集须为对象。")
         definition = dict(payload)
-        has_refs = "case_ids" in definition
+        has_ids = "case_ids" in definition
+        has_refs = "case_refs" in definition
         supplied = definition.pop("case_ids", None)
+        pinned = definition.pop("case_refs", None)
         linked = []
-        if has_refs and "cases" in definition:
-            raise invalid("请使用 cases 或 case_ids 中的一种。")
-        if has_refs:
+        if has_ids and (has_refs or "cases" in definition):
+            raise invalid("case_ids 请单独使用，或使用 case_refs 指定版本。")
+        if has_ids:
             if not isinstance(supplied, list) or len(supplied) > 50 or not all(identifier(key) for key in supplied):
                 raise invalid("case_ids 须为用例 ID 列表。")
             definition["cases"] = [self.case(key)["definition"] for key in supplied]
             linked = supplied
+        if has_refs:
+            if not isinstance(pinned, list) or len(pinned) > 50 or any(
+                not isinstance(ref, dict) or set(ref) != {"case_id", "case_version"}
+                or not identifier(ref["case_id"]) or not version_id(ref["case_version"]) for ref in pinned
+            ):
+                raise invalid("case_refs 须为包含 case_id 和 case_version 的引用列表。")
+            embedded = definition.setdefault("cases", [])
+            if not isinstance(embedded, list):
+                raise invalid("cases 须为数组。")
+            definition["cases"] = [*embedded, *(self.case(ref["case_id"], ref["case_version"])["definition"] for ref in pinned)]
+            linked = [ref["case_id"] for ref in pinned]
         definition.setdefault("cases", [])
         suite = normalize_suite(definition)
         suite["catalog_case_ids"] = linked
@@ -83,10 +113,14 @@ class Catalog:
         suite_id, version = suite["suite_id"], suite["suite_version"]
         versions = self.suite_versions(suite_id)
         existing = versions.get(version)
-        comparable = {key: value for key, value in (existing or {}).items() if key not in {"created_at", "updated_at"}}
+        comparable = None
+        if existing:
+            comparable = {**normalize_suite(suite_definition(existing)),
+                          **{key: value for key, value in existing.items() if key not in {"created_at", "updated_at", "cases"}},
+                          **classification(existing)}
         if existing and comparable == suite:
             return 200, suite_metadata(existing)
-        if existing and not replace:
+        if existing and (not replace or existing.get("lifecycle") == "published"):
             raise conflict("SUITE_VERSION_EXISTS", "此套题版本已存在，修改内容时请使用新版本号或更新未使用的版本。")
         stamp = now()
         suite.update(created_at=existing["created_at"] if existing else stamp, updated_at=stamp)
@@ -94,7 +128,7 @@ class Catalog:
         self.write_suite(suite_id, versions)
         return (200 if existing else 201), suite_metadata(suite)
 
-    def change_suite(self, suite_id, payload, statuses, new_version=False):
+    def change_suite(self, suite_id, payload, statuses, new_version=False, managed=False):
         if not isinstance(payload, dict):
             raise invalid("测试集须为对象。")
         latest = self.latest_suite(suite_id)
@@ -117,22 +151,32 @@ class Catalog:
         if not new_version and any(row["suite_id"] == suite_id and row["suite_version"] == version for row in statuses):
             raise conflict("SUITE_FROZEN", "该版本已被运行引用，请创建新版本。")
         base = versions[base_version if new_version else version]
+        if not new_version and base.get("lifecycle") == "published":
+            raise conflict("SUITE_FROZEN", "已发布版本不可修改，请派生新版本。")
         definition = suite_definition(base)
         if "name" in payload and "title" not in payload:
             definition.pop("title")
-        if "case_ids" in payload:
+        if "case_ids" in payload or ("case_refs" in payload and "cases" not in payload):
             definition.pop("cases")
         definition.update(payload, suite_version=version)
         suite = self.resolve_suite(definition)
-        if not {"cases", "case_ids"} & payload.keys():
+        if not {"cases", "case_ids", "case_refs"} & payload.keys():
             suite["catalog_case_ids"] = base["catalog_case_ids"]
+        if managed or base.get("lifecycle") in {"published", "draft"}:
+            suite["lifecycle"] = "draft"
+        if new_version and suite.get("lifecycle") == "draft":
+            suite["base_version"] = base_version
+        elif "base_version" in base:
+            suite["base_version"] = base["base_version"]
         return self.save_suite(suite, replace=not new_version)
 
     def delete_suite(self, suite_id, version, statuses):
         versions = self.suite_versions(suite_id)
         if not versions or (version is not None and version not in versions):
             raise missing("测试集版本")
-        if any(row["suite_id"] == suite_id and (version is None or row["suite_version"] == version) for row in statuses):
+        if (any(row["suite_id"] == suite_id and (version is None or row["suite_version"] == version) for row in statuses)
+                or any(row.get("lifecycle") == "published" and (version is None or revision == version)
+                       for revision, row in versions.items())):
             raise conflict("SUITE_FROZEN", "已被运行引用的测试集版本不能删除。")
         removed = list(versions) if version is None else [version]
         for value in removed:
@@ -180,16 +224,22 @@ class Catalog:
                 raise conflict("CASE_FROZEN", "该用例版本已进入测试集快照。可用 POST 创建新版本。")
             payload = {**definition, **payload}
         case = normalize_case(payload)
+        status, versions = self.case_write(case, replace=identity is not None)
         case_id, version = case["case_id"], case["case_version"]
-        versions = dict(self.cases.get(case_id, {}))
+        if status == 201 or identity is not None:
+            write_json(self.case_directory / f"{case_id}.json", versions)
+            self.cases[case_id] = versions
+        return status, versions[version]
+
+    def case_write(self, case, replace=False, versions=None):
+        case_id, version = case["case_id"], case["case_version"]
+        versions = dict(self.cases.get(case_id, {}) if versions is None else versions)
         previous = versions.get(version)
-        if identity is None and previous:
-            if previous["definition"] == case:
-                return 200, previous
+        if not replace and previous:
+            if normalize_case(previous["definition"]) == case:
+                return 200, versions
             raise conflict("CASE_VERSION_EXISTS", "该用例版本已存在。")
         stamp = now()
         entry = {"definition": case, "created_at": previous["created_at"] if previous else stamp, "updated_at": stamp}
         versions[version] = entry
-        write_json(self.case_directory / f"{case_id}.json", versions)
-        self.cases[case_id] = versions
-        return (200 if previous else 201), entry
+        return (200 if previous else 201), versions

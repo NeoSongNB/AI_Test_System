@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
 
 const output = resolve(process.argv[2] || "reports/phase2-verification");
@@ -28,8 +29,8 @@ async function waitFor(probe, description) {
   throw new Error("Timed out waiting for " + description);
 }
 
-async function start(file, args) {
-  const child = spawn(python, ["-u", file, ...args], { env: { ...process.env, PYTHONUTF8: "1" } });
+async function start(file, args, env = {}) {
+  const child = spawn(python, ["-u", file, ...args], { env: { ...process.env, ...env, PYTHONUTF8: "1" } });
   children.push(child);
   let stdout = "";
   let failure = "";
@@ -85,6 +86,7 @@ async function connectBrowser() {
 }
 
 let serial = 0;
+const browserErrors = [];
 function call(method, params = {}) {
   const id = ++serial;
   return new Promise((resolveCall, reject) => {
@@ -125,7 +127,7 @@ async function click(value) {
 async function change(value, next) {
   await waitFor(() => visible(value), value);
   await evaluate("(() => {const el=" + selector(value) + ";el.value=" + JSON.stringify(next) +
-    ";el.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    ";el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
 }
 
 async function show(url) {
@@ -350,13 +352,159 @@ async function verifyTrajectoryStates(url) {
   await call("Emulation.clearDeviceMetricsOverride");
 }
 
+const modelRequests = [];
+const localModel = createServer(async (request, response) => {
+  request.setEncoding("utf8");
+  let raw = "";
+  for await (const part of request) raw += part;
+  const payload = JSON.parse(raw);
+  const task = JSON.parse(payload.messages[1].content);
+  modelRequests.push(task["数量"]);
+  const cases = Array.from({ length: task["数量"] }, (_, i) => ({
+    title: "Mock 候选 " + (i + 1), input: "确认库存", expected_outcome: "返回库存",
+    checks: [{ check_id: "has-output", dimension: "result", type: "exists", source: "output", required: true }],
+  }));
+  response.writeHead(200, { "Content-Type": "application/json" });
+  response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ cases }) } }] }));
+});
+
+async function verifyCaseCenter(url, syncAgent) {
+  const center = '[data-view="catalog"]';
+  const command = (kind, id) => `[data-center="${kind}"]${id ? `[data-id="${id}"]` : ""}`;
+  const switchTab = (tab) => click(`[data-center-tab="${tab}"]`);
+  const clickCommand = (kind, id) => click(command(kind, id));
+  const submit = () => click('#center-dialog [type="submit"]');
+  const close = () => click('#center-dialog .close-dialog');
+  const title = (search) => waitFor(async () => (await readText("#center-title")).includes(search), search);
+  const snapshot = async (name) => {
+    const { data } = await call("Page.captureScreenshot", { format: "png" });
+    await writeFile(join(output, name + ".png"), Buffer.from(data, "base64"));
+  };
+  await click(center);
+  await switchTab("cases");
+  await clickCommand("create-case");
+  await change("#cc-case-id", "cc-browser");
+  await change("#cc-case-title", "浏览器创建 Case");
+  await change("#cc-case-format", "json");
+  const shopping = JSON.parse(await readFile("examples/mock_agents/shopping-suite.json", "utf8")).cases[0];
+  await change("#cc-case-input", JSON.stringify(shopping.input));
+  await submit();
+  await title("浏览器创建 Case");
+  await close();
+  await clickCommand("import-case");
+  await change("#cc-json-input", JSON.stringify({ ...shopping, case_id: "cc-imported" }));
+  await submit();
+  await title("确认导入 Case");
+  assert.equal((await fetch(url + "/api/v1/cases/cc-imported")).status, 404);
+  await submit();
+  await waitFor(() => evaluate("!document.querySelector('#center-dialog').open"), "confirmed Case import");
+
+  await clickCommand("generate");
+  await change("#cc-ai-task", "确认库存，返回可核对的结果");
+  await change("#cc-ai-count", "2");
+  await submit();
+  await title("编辑并确认生成结果");
+  await clickCommand("regenerate", "1");
+  await waitFor(() => modelRequests.length === 2, "one regenerated draft");
+  await waitFor(() => evaluate("!state.busy"), "generation result");
+  const first = JSON.parse(await valueOf("#cc-generated-0"));
+  first.title = "人工核对后的 AI Case";
+  await change("#cc-generated-0", JSON.stringify(first));
+  await submit();
+  await waitFor(() => evaluate("!document.querySelector('#center-dialog').open"), "confirmed AI import");
+  assert.deepEqual(modelRequests, [2, 1]);
+  assert.match(await readText("#center-case-table"), /人工核对后的 AI Case/);
+
+  await switchTab("suites");
+  await clickCommand("create-suite");
+  await change("#cc-suite-id", "cc-browser-suite");
+  await change("#cc-suite-title", "浏览器购物回归集");
+  await change("#cc-suite-scenario", "购物回归");
+  await change("#cc-suite-kind", "bad");
+  await change("#cc-suite-tags", "购物,浏览器");
+  await submit();
+  await title("浏览器购物回归集");
+  await change("#cc-member-case", "cc-browser");
+  await clickCommand("member-add");
+  await waitFor(async () => (await readText("#center-dialog-body")).includes("浏览器创建 Case"), "pinned Case");
+  await clickCommand("suite-publish", "cc-browser-suite@1");
+  await title("发布并冻结评测集");
+  await submit();
+  await waitFor(() => visible(command("run", "cc-browser-suite@1")), "published action");
+  await clickCommand("suite-derive", "cc-browser-suite@1");
+  await submit();
+  await title("浏览器购物回归集 · v2");
+  await change("#cc-member-case", "cc-imported");
+  await clickCommand("member-add");
+  await waitFor(() => evaluate("!state.busy"), "added draft member");
+  await clickCommand("suite-diff", "cc-browser-suite@2");
+  await title("版本差异");
+  assert.match(await readText("#center-dialog-body"), /新增 1/);
+  await close();
+  await change("#center-tag-filter", "浏览器");
+  assert.match(await readText("#center-suite-table"), /已发布/);
+  assert.doesNotMatch(await readText("#center-suite-table"), /shopping-project10/);
+  await snapshot("case-center-suites-desktop");
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 870, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate("document.body.scrollWidth <= window.innerWidth"));
+  await snapshot("case-center-suites-mobile");
+  await call("Emulation.clearDeviceMetricsOverride");
+  await change("#center-tag-filter", "");
+  await clickCommand("run", "cc-browser-suite@1");
+  assert.equal(await valueOf("#run-suite-id"), "cc-browser-suite");
+  assert.deepEqual(await evaluate("Array.from(document.querySelector('#run-suite-version').options, option => option.value)"), ["1"]);
+  await change("#run-agent", syncAgent);
+  await waitFor(() => evaluate("!state.busy && document.querySelector('#run-agent-version').options.length > 0"), "Agent configuration");
+  await click("#run-submit");
+  await waitFor(() => evaluate("state.report?.suite_id === 'cc-browser-suite'"), "new published suite report");
+  const report = await evaluate("state.report");
+  assert.equal(report.cases[0].case_status, "pass");
+  assert.equal(report.summary.judge.calls, 0);
+  await click('[data-action="case"][data-id="cc-browser"]');
+  await waitFor(() => evaluate("!state.busy && state.detail?.case_id === 'cc-browser'"), "open published Case evidence");
+  await clickCommand("mine-current");
+  await submit();
+  await title("浏览器创建 Case");
+  assert.match(await readText("#center-dialog-body"), /Trial/);
+  await change("#cc-case-kind", "bad");
+  await change("#cc-review-suite", "cc-browser-suite@2");
+  await submit();
+  await waitFor(async () => (await readText("#center-dialog-body")).includes("已通过"), "candidate approval");
+  await close();
+  await switchTab("suites");
+  await clickCommand("suite-detail", "cc-browser-suite@2");
+  await title("浏览器购物回归集 · v2");
+  assert.match(await readText("#center-dialog-body"), /mined-/);
+  await call("Page.setDownloadBehavior", { behavior: "allow", downloadPath: output });
+  await clickCommand("suite-export", "cc-browser-suite@2");
+  const download = join(output, "cc-browser-suite@2.json");
+  await waitFor(() => existsSync(download), "exported Suite JSON");
+  assert.equal(JSON.parse(await readFile(download, "utf8")).cases.length, 3);
+  await close();
+  return report.run_id;
+}
+
 try {
   await mkdir(output, { recursive: true });
   assert.ok(!existsSync(join(dataRoot, "runs")), "Pass a new verification output directory");
   const mock = await start("examples/mock_agents/shopping_agent_server.py", ["--port", "0"]);
   const port = new URL(mock.url).port;
-  const workbench = await start("examples/seven_dimensions/server.py", ["--port", "0", "--project-b-data", dataRoot]);
+  await new Promise(resolve => localModel.listen(0, "127.0.0.1", resolve));
+  const workbench = await start("examples/seven_dimensions/server.py", ["--port", "0", "--project-b-data", dataRoot], {
+    PROJECT_B_CASE_GENERATOR_BASE_URL: "http://127.0.0.1:" + localModel.address().port + "/v1",
+    PROJECT_B_CASE_GENERATOR_API_KEY: "test-config-local-only",
+    PROJECT_B_CASE_GENERATOR_MODEL: "case-center-local-mock",
+    PROJECT_B_CASE_GENERATOR_API: "chat_completions",
+  });
   await connectBrowser();
+  socket.addEventListener("message", ({ data }) => {
+    const event = JSON.parse(data);
+    if (event.method === "Runtime.exceptionThrown") {
+      const error = event.params.exceptionDetails;
+      browserErrors.push(error.exception?.description || error.text);
+    }
+  });
+  await call("Runtime.enable");
   await show(workbench.url + "/#agents");
   const sync = await configuration(port, "sync_http");
   const asyncConfig = await configuration(port, "async_http");
@@ -401,8 +549,9 @@ try {
   await click('[data-close="run-dialog"]');
   const syncRun = await startFromWorkbench(sync.agent_id, "1", 1, false);
   const asyncRun = await startFromWorkbench(asyncConfig.agent_id, "1", 2, true);
+  const centerRun = await verifyCaseCenter(workbench.url, sync.agent_id);
   const artifact = (id, name) => join(dataRoot, "runs", id, name);
-  const files = [syncRun, asyncRun].flatMap((id) => ["report.json", "report.html", "records.json"].map((name) =>
+  const files = [syncRun, asyncRun, centerRun].flatMap((id) => ["report.json", "report.html", "records.json"].map((name) =>
     artifact(id, name)));
   const digests = async () => Promise.all(files.map(async (path) => createHash("sha256").update(await readFile(path)).digest("hex")));
   const before = await digests();
@@ -412,19 +561,34 @@ try {
   const restarted = await start("examples/seven_dimensions/server.py",
     ["--port", new URL(workbench.url).port, "--project-b-data", dataRoot]);
   await show(restarted.url + "/#history");
-  for (const id of [syncRun, asyncRun]) {
+  await change("#suite-select", "shopping-project10@1");
+  for (const id of [syncRun, asyncRun, centerRun]) {
+    if (id === centerRun) await change("#suite-select", "cc-browser-suite@1");
     await click('[data-action="run-detail"][data-id="' + id + '"]');
     await waitFor(() => visible("#report-link"), "reopened report");
     assert.ok((await evaluate("document.querySelector('#report-link').href")).includes(id));
     await click('[data-view="history"]');
   }
   assert.deepEqual(await digests(), before);
+  await click('[data-view="catalog"]');
+  assert.match(await readText("#center-suite-table"), /浏览器购物回归集.*已发布/s);
+  await click('[data-center-tab="mining"]');
+  await change("#center-status-filter", "approved");
+  await waitFor(async () => (await readText("#center-candidate-table")).includes("浏览器创建 Case"), "reopened approved candidate");
   await verifyTrajectoryStates(restarted.url);
   const result = { sync_run_id: syncRun, async_run_id: asyncRun, shopping_run_ids: [syncRun, asyncRun],
-    sync_cases: 6, async_cases: 6, async_attempts: 12, restart_reopened_both: true, sha256_unchanged: true };
+    case_center_run_id: centerRun, mock_generation_batch_sizes: modelRequests,
+    sync_cases: 6, async_cases: 6, async_attempts: 12, restart_reopened_all: true, sha256_unchanged: true };
   await writeFile(join(output, "summary.json"), JSON.stringify(result, null, 2) + "\n");
   console.log(JSON.stringify(result));
+} catch (error) {
+  for (const description of browserErrors) console.error(description);
+  if (socket?.readyState === WebSocket.OPEN) {
+    console.error(await evaluate("({ hash: location.hash, dialog: document.querySelector('dialog[open] h2')?.textContent, error: document.querySelector('#error-text')?.textContent, centerError: document.querySelector('#center-error:not([hidden])')?.textContent })").catch(() => null));
+  }
+  throw error;
 } finally {
   socket?.close();
   for (const child of children.reverse()) await stop(child);
+  localModel.close();
 }

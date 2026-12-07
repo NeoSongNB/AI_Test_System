@@ -7,7 +7,9 @@ from .store import invalid
 
 
 MAX_JSON_DEPTH = 64
-PRIVATE_FIELDS = {"expected", "checks", "rubric", "judge", "judgeresults", "judgeoutput", "judgeresult"}
+PRIVATE_FIELDS = {"expected", "expectedbehavior", "expectedoutcome", "checks", "rubric", "rubricrefs",
+                  "judges", "judge", "judgeresults", "judgeoutput", "judgeresult", "explainability", "provenance",
+                  "referenceanswer", "referenceanswers", "guardfor", "scoringsnapshot"}
 
 
 def private_field(key):
@@ -36,8 +38,8 @@ def public_data(value):
 def mapping_source(path):
     parts = path_parts(path)
     if not (parts in (["session_id"], ["history"])
-            or parts[:2] in (["case", "input"], ["turn", "input"])):
-        raise invalid("请求映射只能读取 case.input、turn.input、session_id 或 history。")
+            or parts[:2] in (["case", "input"], ["case", "context"], ["case", "environment"], ["turn", "input"])):
+        raise invalid("请求映射只能读取用例输入、公开上下文、公开环境、当前轮输入、会话 ID 或历史消息。")
     if any(isinstance(part, str) and private_field(part) for part in parts):
         raise invalid("请求映射不能读取评分字段。")
     return parts

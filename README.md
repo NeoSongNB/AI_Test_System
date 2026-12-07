@@ -14,12 +14,19 @@ python examples/seven_dimensions/server.py
 
 ## 使用流程
 
-1. 在「测试集管理」创建 Case，填写输入或多轮 turns、expected 和 checks。创建测试集时引用 Case ID，也可以导入含内嵌 Case 的测试集 JSON。
+1. 在「Case 中心」手动创建或导入 Case，填写输入、运行条件和可执行检查。新建评测集草稿，选择评测范围和样本类型，添加指定版本的 Case 后发布。
 2. 在「开始评测」选择执行模式。外部 Agent HTTP 模式使用「Agent 管理」注册的 Agent 与配置版本，可选择测试集版本、重复次数和 Judge。Fixture 可按 Case 提交模板，执行记录模式按 Case 和 repeat_index 提交每次实际记录。
 3. 在运行详情查看 Case 场景、七维职责、检查名称与目的、预期和实际值、判定原因及证据。检查支持卡片/列表、过滤和统一选择执行次数。在单题的「执行轨迹」切换卡片和 JSON 视图；可从引用跳转到具体事件。报告可下载 JSON 或独立打开 HTML。
 4. 从历史选择两次运行比较。重新评分会复用已保存的执行记录，并生成独立的新报告。
 
 Judge 默认关闭。启用后，默认裁判为火山方舟的 doubao-seed-2-1-lite-260915。将凭据写入本机 .env 的 PROJECT_B_JUDGE_API_KEY。文本检查传入文本证据，图片检查通过 image_refs 指定执行记录中的图片证据。Judge 超时或证据无效时保留 unknown。
+
+### Case 中心
+
+- 发布会冻结 Case 版本、检查和评测标准。标准引用使用 `rubric_refs: [{"rule_version_id": "已有规则版本 ID"}]`。通过版本历史对比或派生新草稿。Case 中心的执行入口仅列出已发布版本，历史测试集可继续使用原工作台入口。
+- HTTP Agent 的请求映射可读取 `case.input`、`case.context`、`case.environment`（取自 `environment.public`）、`turn.input` 及配置允许的会话信息。预期、检查、规则和来源保存在评测侧。
+- AI 辅助生成使用独立的 `PROJECT_B_CASE_GENERATOR_BASE_URL`、`PROJECT_B_CASE_GENERATOR_MODEL`、`PROJECT_B_CASE_GENERATOR_API_KEY` 及可选的 `PROJECT_B_CASE_GENERATOR_API`（默认 `chat_completions`，也支持 `responses`）。一次请求可生成 1–8 道候选，支持编辑、重新生成单条和确认入库。
+- 候选池支持 Run/Trial 提取、外部记录导入及用户反馈。审核时可修改任务和预期，批准入库时可指定评测集草稿。在线抽样可通过 `POST /api/v1/case-center/candidates` 提交 `source: "online"`、`case`、`evidence` 和可选 `reference`，等待后续采集端接入。
 
 ### 评测可解释性
 

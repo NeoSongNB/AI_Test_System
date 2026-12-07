@@ -1,6 +1,7 @@
 
 """File persistence for a single local server process."""
 
+import hashlib
 import json
 import os
 import re
@@ -27,6 +28,19 @@ def missing(resource):
 
 def conflict(code, message, details=None):
     return ApiError(409, code, message, details)
+
+
+def fields(payload, required, optional=()):
+    if not isinstance(payload, dict) or set(required) - payload.keys() or payload.keys() - set(required) - set(optional):
+        raise invalid("请求字段缺失或包含不支持的字段。")
+
+
+def fingerprint(payload):
+    try:
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (ValueError, RecursionError) as exc:
+        raise invalid("请求包含不支持的 JSON 数值或结构。") from exc
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def now():
