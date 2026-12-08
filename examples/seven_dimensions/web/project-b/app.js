@@ -187,7 +187,9 @@ function syncControls() {
   for (const control of document.querySelectorAll("dialog button, dialog textarea, dialog input, dialog select")) {
     control.disabled = busy || (control.id === "import-submit" && !state.imported);
   }
-  if (state.runForm && $("run-dialog").open && !state.runForm.report) $("run-submit").disabled = busy || !runSuites().length;
+  if (state.runForm && $("run-dialog").open && !state.runForm.report) {
+    $("run-submit").disabled = busy || state.runForm.loading || !runSuites().length;
+  }
   for (const control of document.querySelectorAll("[data-action], [data-center], [data-center-tab]")) {
     control.disabled = busy;
   }
@@ -1396,10 +1398,7 @@ function syncSuiteVersions(preferred) {
   if (versions.some((suite) => suite.suite_version === preferred)) $("run-suite-version").value = preferred;
 }
 
-async function syncAgentVersions(preferred) {
-  const id = $("run-agent").value;
-  const agent = id ? await agentDetail(id) : null;
-  if ($("run-agent").value !== id) return;
+function renderAgentVersions(agent, preferred) {
   $("run-agent-version").innerHTML = (agent?.versions ?? []).map(({ config_version }) =>
     `<option value="${e(config_version)}">v${e(config_version)}</option>`).join("");
   if (agent?.versions.some((item) => item.config_version === preferred)) $("run-agent-version").value = preferred;
@@ -1431,27 +1430,47 @@ function showRunPreview(preview) {
   $("run-suite-preview").innerHTML = `<strong>${cases.length} 道启用 Case · ${cases.length * Number($("run-repeat").value || 1)} 次执行</strong><p>已声明适用维度：${e([...declared].map(key=>dimensions[key] || key).join("、") || "无")}</p><p class="subtle">维度已声明不代表一定存在证据。</p>`;
 }
 
-async function loadRunPreview() {
+async function loadRunOptions(preferred = $("run-agent-version").value) {
+  const form = state.runForm;
+  const request = form.optionsRequest = Symbol();
   const selected = getRunSuite();
-  if (!selected?.suite_id || !selected.suite_version) { showRunPreview(null); return; }
-  const preview = await api(`/suites/${escId(selected.suite_id)}/versions/${escId(selected.suite_version)}/preview`);
-  state.runForm.preview = preview;
-  showRunPreview(preview);
+  const agentId = $("run-mode").value === "external_http" && $("run-agent").value;
+  const isCurrent = () => state.runForm === form && form.optionsRequest === request && $("run-dialog").open;
+  form.loading = true;
+  $("run-submit").disabled = true;
+  $("run-error").hidden = true;
+  try {
+    const [agent, preview] = await Promise.all([
+      agentId ? agentDetail(agentId) : null,
+      selected?.suite_id && selected.suite_version
+        ? api(`/suites/${escId(selected.suite_id)}/versions/${escId(selected.suite_version)}/preview`) : null,
+    ]);
+    if (!isCurrent()) return;
+    renderAgentVersions(agent, $("run-agent-version").value || preferred);
+    form.preview = preview;
+    showRunPreview(preview);
+  } catch (error) {
+    if (isCurrent()) showError(error, "run-error");
+  } finally {
+    if (isCurrent()) {
+      form.loading = false;
+      $("run-submit").disabled = state.busy || !runSuites().length;
+    }
+  }
 }
 
 $("run-agent").addEventListener("change", () => {
   $("run-agent-version").replaceChildren();
-  action(() => syncAgentVersions(), { target: "run-error" });
+  loadRunOptions();
 });
-$("run-suite-id").addEventListener("change", () => { syncSuiteVersions(); action(loadRunPreview,{target:"run-error"}); });
-$("run-suite-version").addEventListener("change", () => action(loadRunPreview,{target:"run-error"}));
+$("run-suite-id").addEventListener("change", () => { syncSuiteVersions(); loadRunOptions(); });
+$("run-suite-version").addEventListener("change", () => loadRunOptions());
 $("run-repeat").addEventListener("change", () => showRunPreview(state.runForm?.preview));
 $("run-import-suite").addEventListener("click", () => { $("run-dialog").close(); openImport(null,true); });
 $("run-mode").addEventListener("change", () => {
   syncRunInputs();
-  if ($("run-mode").value === "external_http") {
-    action(async()=>{await syncAgentVersions(state.selectedAgent?.version); await loadRunPreview();}, { target: "run-error" });
-  } else action(loadRunPreview,{target:"run-error"});
+  const preferred = state.selectedAgent?.id === $("run-agent").value ? state.selectedAgent.version : undefined;
+  loadRunOptions(preferred);
 });
 
 function syncJudgeOptions() {
@@ -1489,7 +1508,7 @@ function openRunForm(report = null, mode = "records", published = null) {
     : selected ? selected.title + " v" + selected.suite_version : "尚未选择测试集";
   syncJudgeOptions();
   $("run-dialog").showModal();
-  if (!report) action(async()=>{if(mode === "external_http") await syncAgentVersions(state.selectedAgent?.version); await loadRunPreview();}, { target: "run-error" });
+  if (!report) loadRunOptions(state.selectedAgent?.version);
 }
 
 $("run-judge").addEventListener("change", syncJudgeOptions);

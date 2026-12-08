@@ -120,6 +120,29 @@ try {
   assert.equal((await read("/case-center/candidates/" + evaluation.candidate_id)).status, "pending");
   await screenshot("evaluation");
   await click(action("modal-close"));
+  await click('[data-view="catalog"]');
+  await click('[data-center-tab="mining"]');
+  const candidatePath = "/case-center/candidates/" + evaluation.candidate_id;
+  const candidateButton = '[data-center="candidate"][data-id="' + evaluation.candidate_id + '"]';
+  await click(candidateButton);
+  await click('#center-dialog [data-candidate-trace][href*="' + fixture.trace_id + '"]');
+  await waitFor(async () => (await text("#trace-detail-header"))?.includes(fixture.trace_id), "Case candidate to original Trace");
+  await click('[data-view="catalog"]');
+  await click(candidateButton);
+  await waitFor(() => evaluate("document.querySelector('#center-dialog').open"), "reopened candidate review");
+  const checks = [{ check_id: "has-output", dimension: "result", type: "exists", source: "output", required: true }];
+  await evaluate(sel("#cc-case-checks") + ".value = " + JSON.stringify(JSON.stringify(checks)));
+  await click('#center-form [type="submit"]');
+  await waitFor(async () => {
+    const error = await evaluate("document.querySelector('#center-error').hidden ? '' : document.querySelector('#center-error').textContent");
+    assert.equal(error, "");
+    return (await read(candidatePath)).status === "approved";
+  }, "online candidate approved in Case center");
+  await waitFor(async () => (await text("#center-dialog-body"))?.includes("已通过"), "approval shown in browser");
+  await screenshot("approved-candidate");
+  await click('[data-close="center-dialog"]');
+
+  await click('[data-view="online"]');
   await click(action("tab", "alerts"));
   const toolAlert = await waitFor(async () => (await read("/monitoring/alerts")).items.find((row) => row.rule_id === fixture.alert_rule_id),
     "closed one-minute window and tool alert", 75000);
@@ -152,6 +175,7 @@ try {
   await cdp("Page.reload", { ignoreCache: true });
   await waitFor(async () => (await text("#online-body"))?.includes("Tool 调用"), "online dashboard after restart");
   assert.equal((await read("/online-evaluations/" + fixture.evaluation_id)).candidate_id, evaluation.candidate_id);
+  assert.equal((await read(candidatePath)).status, "approved");
   assert.equal((await read("/runs/" + patrol.run_id + "/report")).run_id, patrol.run_id);
 
   await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 840, deviceScaleFactor: 1, mobile: true });
@@ -163,7 +187,8 @@ try {
   await screenshot("mobile");
   assert.deepEqual(runtimeErrors, []);
   const summary = { evaluation_id: fixture.evaluation_id, candidate_id: evaluation.candidate_id,
-    alert_id: toolAlert.alert_id, patrol_run_id: patrol.run_id, sdk_online_trace_count: 2, restart_verified: true, viewport: bounds };
+    candidate_approved: true, alert_id: toolAlert.alert_id, patrol_run_id: patrol.run_id, sdk_online_trace_count: 2,
+    restart_verified: true, viewport: bounds };
   await writeFile(join(output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   console.log(JSON.stringify(summary));
 } catch (error) {

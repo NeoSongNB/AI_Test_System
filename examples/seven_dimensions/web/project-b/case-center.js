@@ -489,6 +489,11 @@ const caseCenterUI = (() => {
   function showCandidate(row) {
     const { source, evidence, status, id, review, duplicates } = row;
     const pending = status === "pending";
+    const traceRefs = evidence.trace_refs ?? (source.kind === "online" ? evidence.trace : []);
+    const traceLinks = Array.isArray(traceRefs) ? traceRefs.filter(ref => ref?.agent_id && ref.trace_id).map(ref =>
+      `<a class="text-link" data-candidate-trace href="${e(traceHref({ ...ref, snapshot_id: evidence.trace_snapshot_id }))}">${e(
+        Number.isInteger(ref.turn_index) ? `第 ${ref.turn_index + 1} 轮 Trace` : `Trace ${short(ref.trace_id)}`
+      )}</a>`).join("") : "";
     const draftSuites = Object.fromEntries(state.suites.filter(suite => suite.lifecycle === "draft")
       .map(suite => [suiteKey(suite), `${suite.title} · v${suite.suite_version}`]));
     const evidenceFields = [
@@ -506,7 +511,7 @@ const caseCenterUI = (() => {
       : `${jsonDetails("审核后的 Case", row.case)}${jsonDetails("审核结果", review, true)}`;
     dialog(row.case.title, `<div class="center-summary">${stateBadge(status, reviewStates)}<span>${e(sources[source.kind])}</span>
       ${source.run_id ? `<span>Run ${meta(source.run_id)}</span>` : ""}${source.trial_id ? `<span>Trial ${meta(source.trial_id)}</span>` : ""}
-      ${source.trace_id ? `<span>Trace ${meta(source.trace_id)}</span>` : ""}</div>
+      ${traceLinks || (source.trace_id ? `<span>Trace ${meta(source.trace_id)}</span>` : "")}</div>
       ${disclosure("原始样本证据", evidenceFields.filter(([, value]) => value !== undefined)
         .map(([name, value]) => jsonDetails(name, value)).join("") + jsonDetails("来源标识与说明", source), true)}
       ${reviewFields}`, {
@@ -560,6 +565,9 @@ const caseCenterUI = (() => {
     if (event.target.id !== "cc-member-case") return;
     const id = event.target.value;
     $("cc-member-version").innerHTML = opts(versionOptions(id), versionsFor(id)[0]);
+  });
+  $("center-dialog").addEventListener("click", event => {
+    if (event.target.closest("[data-candidate-trace]")) $("center-dialog").close();
   });
 
   document.addEventListener("click", event => {

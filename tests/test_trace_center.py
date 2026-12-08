@@ -245,6 +245,17 @@ class TraceCenterTests(unittest.TestCase):
             self.assertIn("定位 Span", html)
         row = sync["cases"][0]
         ref = row["trace_refs"][0]
+        path = "/case-center/candidates"
+        mining = {"source": "offline", "run_id": sync["run_id"], "case_id": row["case_id"],
+                  "repeat_index": row["repeat_index"], "trace_id": ref["trace_id"]}
+        mined = self.api(path, mining, status=201)
+        self.assertEqual(mined["source"]["trial_id"], row["trial_id"])
+        self.assertEqual(mined["source"]["trace_ids"], [item["trace_id"] for item in row["trace_refs"]])
+        self.assertEqual(mined["source"]["trace_id"], ref["trace_id"])
+        self.assertEqual(mined["evidence"]["trace_refs"], row["trace_refs"])
+        self.assertEqual(mined["evidence"]["trace_snapshot_id"], row["trace_snapshot_id"])
+        self.assertEqual(self.api(path, mining)["id"], mined["id"])
+        self.api(path, {**mining, "trace_id": sync["cases"][-1]["trace_refs"][0]["trace_id"]}, status=422)
         exported = self.api(f"/traces/{ref['agent_id']}/{ref['trace_id']}/export?snapshot_id={row['trace_snapshot_id']}")
         payload = {"document": exported, "agent_id": ref["agent_id"], "run_id": sync["run_id"], "trial_id": row["trial_id"]}
         imported = self.api("/traces/import", payload, status=201)["items"][0]["trace"]

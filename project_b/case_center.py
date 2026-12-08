@@ -206,8 +206,10 @@ class CaseCenter:
         original = self.backend.case_result(record_run, case_id, index) if record_run != run_id else row
         trial_id = original.get("trial_id") or original.get("source_task_id")
         trace = original.get("trace", [])
-        trace_ids = list(dict.fromkeys(event.get("data", {}).get("trace_id") for event in trace
-                                       if isinstance(event.get("data"), dict) and text(event["data"].get("trace_id"))))
+        trace_refs = row.get("trace_refs", original.get("trace_refs", []))
+        legacy_trace_ids = [event["data"]["trace_id"] for event in trace
+                            if isinstance(event.get("data"), dict) and text(event["data"].get("trace_id"))]
+        trace_ids = list(dict.fromkeys([*(ref["trace_id"] for ref in trace_refs), *legacy_trace_ids]))
         if "trace_id" in payload and payload["trace_id"] not in trace_ids:
             raise invalid("当前执行中未找到该 Trace ID。")
         source = {"kind": "offline", "run_id": run_id, "record_run_id": record_run, "case_id": case_id,
@@ -217,6 +219,9 @@ class CaseCenter:
         evidence = {key: original[key] for key in EVIDENCE_FIELDS if key in original}
         evidence.update(input=original.get("input", frozen["input"]), checks=row.get("checks", []),
                         case_status=row.get("case_status"), trace_event_ids=[event["id"] for event in trace])
+        if trace_refs:
+            evidence.update(trace_refs=trace_refs,
+                            trace_snapshot_id=row.get("trace_snapshot_id", original.get("trace_snapshot_id")))
         environment = {**frozen.get("environment", {}), "source_environment_id": original.get("environment_id")}
         return {**frozen, "case_type": kind, "environment": environment}, source, evidence
 
@@ -250,8 +255,10 @@ class CaseCenter:
                       "provenance": source}
         if kind == "offline":
             clean_case.update(case_id="mined-" + identity[:16], case_version="1")
+            selection = ("kind", "run_id", "case_id", "repeat_index", "trace_id")
             for existing in self.candidates.values():
-                if existing["source"] == source:
+                saved = existing["source"]
+                if all(saved.get(key) == source[key] for key in selection):
                     return 200, self.candidate_detail(existing["id"])
         stamp = now()
         row = {"id": identity, "status": "pending", "case": normalize_case(clean_case), "source": source,

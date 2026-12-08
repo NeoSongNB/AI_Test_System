@@ -466,6 +466,8 @@ async function verifyCaseCenter(url, syncAgent) {
   await submit();
   await title("浏览器创建 Case");
   assert.match(await readText("#center-dialog-body"), /Trial/);
+  const traceHref = await evaluate("document.querySelector('#center-dialog [data-candidate-trace]')?.href");
+  assert.ok(traceHref?.includes("snapshot_id=" + report.cases[0].trace_snapshot_id));
   await change("#cc-case-kind", "bad");
   await change("#cc-review-suite", "cc-browser-suite@2");
   await submit();
@@ -515,7 +517,7 @@ async function verifyRealTrace(workbench, demoPort) {
   await change("#run-suite-id", suite.suite_id);
   await change("#run-suite-version", "1");
   await click("#run-submit");
-  await waitFor(() => evaluate("!document.querySelector('#run-dialog').open && !document.querySelector('#report-link').closest('[hidden]')"), "SDK evaluation report");
+  await waitFor(() => evaluate("state.report?.suite_id === 'trace-browser' && !state.busy"), "SDK evaluation report");
   const report = await fetch(await evaluate("document.querySelector('#report-json').href")).then(res => res.json());
   assert.equal(report.agent.agent_id, traceAgent.agent_id);
   assert.equal(report.summary.judge.calls, 0);
