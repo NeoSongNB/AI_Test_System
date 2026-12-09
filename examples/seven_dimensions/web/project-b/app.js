@@ -75,9 +75,10 @@ function timeLabel(value) {
 }
 
 class RequestError extends Error {
-  constructor(message, reasons = []) {
+  constructor(message, reasons = [], requestId = null) {
     super(message);
     this.reasons = reasons;
+    this.requestId = requestId;
   }
 }
 
@@ -97,7 +98,10 @@ async function api(path, payload, key, method = payload === undefined ? "GET" : 
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
     const details = data?.error?.details;
-    throw new RequestError(data?.error?.message || `服务返回 ${response.status}。`, details?.reasons || details?.violations?.map(v => `${v.case_id || ""} ${v.path}: ${v.message}`) || (details?.path ? [details.path] : []));
+    throw new RequestError(data?.error?.message || `服务返回 ${response.status}。`,
+      details?.reasons || details?.violations?.map(v => `${v.case_id || ""} ${v.path}: ${v.message}`) ||
+      (details?.path ? [details.path] : []),
+      data?.request_id || response.headers.get("X-Request-ID"));
   }
   return data;
 }
@@ -875,24 +879,84 @@ async function compareCandidate() {
   }
 }
 
-async function followRun(job) {
-  const deadline = Date.now() + 120000;
-  while (Date.now() < deadline) {
-    const status = await api(`/runs/${escId(job.run_id)}`);
-    if (["completed", "failed"].includes(status.status)) {
-      await viewRun(job.run_id);
-      if (state.suite) await Promise.all([loadRuns(), loadRules()]);
-      if (status.status === "failed") throw new RequestError(status.error?.message || "运行执行失败。");
-      await compareCandidate();
-      return;
+const terminalRun = (status) => ["completed", "failed", "cancelled"].includes(status.status);
+
+function displayRunProgress(status) {
+  Object.assign(state, { run: status, report: null, detail: null });
+  renderResults();
+  renderEvidence();
+  setNotice("");
+}
+
+function streamRun(path, starting, deadline) {
+  if (typeof EventSource !== "function") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const stream = new EventSource(prefix + path + "/events?" + query({ after: starting.event_cursor ?? 0 }));
+    let status = starting;
+    let idleTimer;
+    let reconnecting = false;
+    const refresh = setInterval(() => renderRunProgress(status), 1000);
+    const overall = setTimeout(() => close(null), Math.max(0, deadline - Date.now()));
+    function close(result) {
+      clearInterval(refresh);
+      clearTimeout(overall);
+      clearTimeout(idleTimer);
+      stream.close();
+      resolve(result);
     }
-    Object.assign(state, { run: status, report: null, detail: null });
-    renderResults();
-    renderEvidence();
-    setNotice(status.agent ? "" : `评测进行中 · ${status.finished_cases} / ${status.total_cases} 次执行`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    function resetTimer(timeout) {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => close(null), timeout);
+    }
+    const accept = (message) => {
+      try {
+        const event = JSON.parse(message.data);
+        if (event.run_id !== status.run_id) return;
+        if (event.type !== "progress.reset" && event.event_id <= (status.event_cursor ?? 0)) return;
+        status = { ...status, ...event.data, event_cursor: event.event_id };
+        resetTimer(20000);
+        if (terminalRun(status)) close(status);
+        else displayRunProgress(status);
+      } catch {
+        close(null);
+      }
+    };
+    for (const kind of ["progress.updated", "progress.reset", "run.started", "trial.started",
+      "trial.completed", "trial.failed", "evaluation.started", "evaluation.completed",
+      "run.completed", "run.failed", "run.cancelled"]) {
+      stream.addEventListener(kind, accept);
+    }
+    stream.addEventListener("open", () => {
+      reconnecting = false;
+      resetTimer(20000);
+    });
+    stream.addEventListener("heartbeat", () => resetTimer(20000));
+    stream.addEventListener("error", () => {
+      if (!reconnecting) resetTimer(3100);
+      reconnecting = true;
+    });
+    resetTimer(3100);
+  });
+}
+
+async function followRun(job) {
+  const path = `/runs/${escId(job.run_id)}`;
+  const deadline = Date.now() + 120000;
+  let status = await api(path);
+  if (!terminalRun(status)) {
+    displayRunProgress(status);
+    status = await streamRun(path, status, deadline) ?? await api(path);
   }
-  throw new RequestError("运行尚未完成。重试可继续查询同一次运行。");
+  while (!terminalRun(status) && Date.now() < deadline) {
+    displayRunProgress(status);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    status = await api(path);
+  }
+  if (!terminalRun(status)) throw new RequestError("运行尚未完成。重试可继续查询同一次运行。");
+  await viewRun(job.run_id);
+  if (state.suite) await Promise.all([loadRuns(), loadRules()]);
+  if (status.status !== "completed") throw new RequestError(status.error?.message || "运行执行失败。");
+  await compareCandidate();
 }
 
 function submissionJob(payload) {
@@ -1016,8 +1080,6 @@ $("import-form").addEventListener("submit", (event) => {
     if (state.importFromRun) {
       state.importFromRun = false;
       openRunForm(null, "external_http");
-      await syncAgentVersions(state.selectedAgent?.version);
-      await loadRunPreview();
     }
   }, { target: "import-error", success: "套题已保存。" });
 });
@@ -1366,11 +1428,17 @@ $("agent-form").addEventListener("submit", (event) => {
 
 function renderRunProgress(run) {
   const element = $("run-progress");
-  element.hidden = !run?.agent || !["running", "queued"].includes(run.status);
+  element.hidden = !run || terminalRun(run);
   if (element.hidden) return;
   const current = run.current_case_id
     ? ` · ${run.current_case_id} · 第 ${run.current_repeat_index + 1} 次` : "";
-  element.textContent = `${run.run_id} · ${run.agent.name} · ${label(run.status)} · ${run.total_suite_cases} 道用例 · ${run.finished_cases} / ${run.total_cases} 次执行${current}`;
+  const elapsed = run.started_at ? Math.max(0, Math.floor((Date.now() - Date.parse(run.started_at)) / 1000)) : 0;
+  const progress = run.progress;
+  const counts = progress
+    ? `${progress.total} 次执行 · 排队 ${progress.queued} · 执行 ${progress.executing} · 评测 ${progress.evaluating} · 完成 ${progress.completed} · 失败 ${progress.failed}`
+    : `${run.finished_cases} / ${run.total_cases} 次执行`;
+  const cases = run.total_suite_cases ? `${run.total_suite_cases} 道用例 · ` : "";
+  element.textContent = `${run.agent?.name || label(run.mode)} · ${label(run.status)} · ${cases}${counts} · ${elapsed} 秒${current}`;
 }
 
 function renderAgentEvidence(report) {

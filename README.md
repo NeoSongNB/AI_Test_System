@@ -4,13 +4,35 @@
 
 ## 启动
 
-使用 Python 3.10 或更高版本。后端依赖 Python 标准库，工作台使用原生 HTML、CSS 和 JavaScript。两者共用一个本地端口。
+使用 Python 3.10 或更高版本。FastAPI 由 Uvicorn 运行，与原生 HTML、CSS 和 JavaScript 工作台共用本地端口。
 
 ```powershell
+python -m pip install -r requirements.txt
 python examples/seven_dimensions/server.py
 ```
 
 打开 [本地工作台](http://127.0.0.1:8765/)。默认数据目录为 Git 忽略的 reports/project_b。使用 --project-b-data 指定隔离目录，使用 --port 指定端口。
+
+### 使用 PostgreSQL 的本地部署
+
+在本机 `.env` 中设置独立的 `PROJECT_B_POSTGRES_PASSWORD`，再执行：
+
+```powershell
+docker compose up --build
+```
+
+Compose 使用持久化卷，并先运行独立的 Alembic 迁移服务。Trace 与在线评测写入 PostgreSQL。Agent、Case、评测集、离线 Run、执行记录和报告继续保存在工作台卷。当前部署面向本机单人使用，API 端口只绑定宿主机回环。
+
+也可以为本机工作台配置 `PROJECT_B_DATABASE_URL`，执行 `python -m alembic upgrade head` 后启动。切换前停止源工作台，使用以下工具检查引用、备份和导入 Trace 与在线 SQLite 数据。离线 JSON 目录及报告沿用原路径。
+
+```powershell
+python -m project_b.migrate_centers --source reports/project_b --dry-run
+python -m project_b.migrate_centers --source reports/project_b --backup-dir reports/centers-backup
+```
+
+运行进度采用 SSE，连接异常时工作台会恢复订阅或轮询状态。健康检查位于 `/health/live` 和 `/health/ready`。
+
+[基础设施规格](docs/infrastructure-spec.md) · [实施与验收](docs/infrastructure-verification.md)
 
 ## 使用流程
 

@@ -2,10 +2,10 @@
 
 from copy import deepcopy
 from ipaddress import ip_address
-import os
 import re
 from urllib.parse import urlsplit
 
+from .settings import setting
 from .assertions import json_value, path_parts
 from .data import identifier, text, version_id
 from .mapping import mapping_source, private_field, set_field, validate_depth
@@ -100,7 +100,7 @@ def auth_config(value):
 def credential(auth):
     if auth["type"] == "none":
         return None
-    value = os.environ.get(auth["secret_ref"], "")
+    value = setting(auth["secret_ref"])
     if not re.fullmatch(r"[!-~][ -~]{0,2047}", value):
         raise invalid("Agent 凭据环境变量未配置或不符合 HTTP 请求头格式。")
     return value
@@ -236,7 +236,7 @@ def normalize_config(value, identity, version):
     elif "async" in settings:
         raise invalid("同步 Agent 不接受 async 配置。")
     json_value(config, 128 * 1024, "Agent 配置")
-    secret = os.environ.get(auth["secret_ref"]) if auth["secret_ref"] else None
+    secret = setting(auth["secret_ref"]) if auth["secret_ref"] else None
     if secret and has_secret({key: item for key, item in settings.items() if key != "auth"}, secret):
         raise invalid("配置中发现明文凭据，请使用环境变量引用。")
     return config

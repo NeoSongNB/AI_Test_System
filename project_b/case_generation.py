@@ -1,9 +1,9 @@
 """Draft Case generation through an independently configured model endpoint."""
 
 import json
-import os
 from uuid import uuid4
 
+from .settings import setting
 from .data import CASE_TYPES, SCOPES, normalize_case
 from .judge import API_PATHS, Judge, JudgeError
 from .store import ApiError, fields, invalid
@@ -24,9 +24,9 @@ retrieval、evidence、process、reliability、efficiency、security。使用真
 
 
 def model_client():
-    url, model, key = (os.getenv(f"PROJECT_B_CASE_GENERATOR_{field}", "").strip()
+    url, model, key = (setting(f"PROJECT_B_CASE_GENERATOR_{field}", "").strip()
                        for field in ("BASE_URL", "MODEL", "API_KEY"))
-    api = os.getenv("PROJECT_B_CASE_GENERATOR_API", "chat_completions").strip()
+    api = setting("PROJECT_B_CASE_GENERATOR_API", "chat_completions").strip()
     client = Judge.configured(url, model, key, api) if key and api in API_PATHS else None
     if not client:
         raise ApiError(503, "CASE_GENERATOR_NOT_CONFIGURED", "请配置 Case 生成专用模型端点、模型和密钥。")

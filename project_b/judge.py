@@ -7,15 +7,14 @@ import http.client
 from ipaddress import ip_address
 import json
 import math
-import os
 import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path
 from urllib.parse import urlsplit
 
+from .settings import text_setting
 from .assertions import MISSING, numeric, observed_value
 from .checks import evidence, expected_value
 from .store import invalid
@@ -39,17 +38,6 @@ JUDGE_PROMPT = """你是独立评测裁判。按 rubric 评判 answer。
 输出 JSON 对象，字段为 status（pass、fail 或 unknown）、reason（简短理由）和
 quote（从 answer 原样摘录的证据）。无法判定时返回 unknown，quote 可为空。
 对于因缺项失败的答复，引用最相关的原文，并在理由中说明缺项。"""
-
-
-def load_local_env():
-    """Read ignored project-local settings, without overriding the shell."""
-    path = Path(__file__).resolve().parents[1] / ".env"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8-sig").splitlines():
-            if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
-                continue
-            name, value = line.split("=", 1)
-            os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
 
 
 class JudgeError(RuntimeError):
@@ -205,30 +193,27 @@ class Judge:
 
     @classmethod
     def from_env(cls, model=None):
-        def setting(name):
-            return os.getenv(name, "").strip()
-
-        url = setting("PROJECT_B_JUDGE_BASE_URL") or ARK_BASE_URL
+        url = text_setting("PROJECT_B_JUDGE_BASE_URL") or ARK_BASE_URL
         try:
             endpoint = urlsplit(url)
         except ValueError:
             return None
         ark_endpoint = endpoint.hostname == ARK_HOST and endpoint.scheme == "https"
-        key = setting("PROJECT_B_JUDGE_API_KEY")
+        key = text_setting("PROJECT_B_JUDGE_API_KEY")
         if not key and ark_endpoint:
-            key = setting("ARK_API_KEY")
+            key = text_setting("ARK_API_KEY")
         if not key:
             return None
         default_api = "responses" if ark_endpoint or endpoint.path.rstrip("/").endswith("/responses") else "chat_completions"
-        api = setting("PROJECT_B_JUDGE_API") or default_api
+        api = text_setting("PROJECT_B_JUDGE_API") or default_api
         if api not in API_PATHS:
             raise invalid("PROJECT_B_JUDGE_API 须为 responses 或 chat_completions。")
-        judge = cls.configured(url, model or setting("PROJECT_B_JUDGE_MODEL") or DEFAULT_MODEL, key, api)
+        judge = cls.configured(url, model or text_setting("PROJECT_B_JUDGE_MODEL") or DEFAULT_MODEL, key, api)
         if judge is None:
             return None
 
         def price(name):
-            raw = setting(name)
+            raw = text_setting(name)
             if not raw:
                 return None
             try:
@@ -239,7 +224,7 @@ class Judge:
                 raise invalid("裁判价格须为非负数字。")
             return value
 
-        currency = setting("PROJECT_B_JUDGE_CURRENCY") or None
+        currency = text_setting("PROJECT_B_JUDGE_CURRENCY") or None
         input_rate = price("PROJECT_B_JUDGE_INPUT_PER_MILLION")
         output_rate = price("PROJECT_B_JUDGE_OUTPUT_PER_MILLION")
         if any(value is not None for value in (input_rate, output_rate)) and None in (input_rate, output_rate, currency):

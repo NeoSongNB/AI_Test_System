@@ -3,7 +3,6 @@
 from hashlib import sha256
 from hmac import compare_digest
 import json
-import os
 import re
 import threading
 from time import monotonic
@@ -12,6 +11,7 @@ from sdk.python.src.project_b_agent_sdk.schema import (
     MAX_EVENTS, MAX_REQUEST_BYTES, encode, reject_constant, validate_id, validate_trace,
 )
 
+from .settings import setting
 from .store import ApiError
 
 REDACTED = "[REDACTED]"
@@ -113,27 +113,9 @@ def invalid_upload():
     return collector_error(400, "INVALID_REQUEST", "Malformed JSON or Trace v1 data.")
 
 
-def read_upload(handler, maximum=MAX_REQUEST_BYTES):
-    media = handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-    if media != "application/json":
-        raise collector_error(415, "UNSUPPORTED_MEDIA_TYPE", "Expected application/json.")
-    lengths = handler.headers.get_all("Content-Length", [])
-    if len(lengths) != 1 or re.fullmatch(r"[0-9]{1,12}", lengths[0]) is None or handler.headers.get("Transfer-Encoding"):
-        raise invalid_upload()
-    length = int(lengths[0])
-    if length > maximum:
-        raise collector_error(413, "REQUEST_TOO_LARGE", "Request exceeds the byte limit.")
-    if not length:
-        raise invalid_upload()
-    handler.connection.settimeout(5)
+def read_upload(raw):
     try:
-        raw = handler.rfile.read(length)
-        if len(raw) != length:
-            raise invalid_upload()
-        handler.trace_body_consumed = True
         return decode(raw)
-    except TimeoutError as exc:
-        raise collector_error(408, "INVALID_REQUEST", "Request body timed out.") from exc
     except (ValueError, RecursionError) as exc:
         raise invalid_upload() from exc
 
@@ -142,7 +124,7 @@ class CollectorAccess:
     """Resolve per-Agent key references once and throttle authenticated producers."""
 
     def __init__(self):
-        refs = json.loads(os.getenv("PROJECT_B_TRACE_KEY_REFS", "{}"))
+        refs = json.loads(setting("PROJECT_B_TRACE_KEY_REFS", "{}"))
         if not isinstance(refs, dict):
             raise ValueError("PROJECT_B_TRACE_KEY_REFS must be a JSON object")
         secrets = {}
@@ -150,7 +132,7 @@ class CollectorAccess:
             validate_id(agent)
             if not isinstance(ref, str) or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", ref):
                 raise ValueError("Invalid Trace Collector environment reference")
-            value = os.getenv(ref, "")
+            value = setting(ref, "")
             if not KEY_FORMAT.fullmatch(value):
                 raise ValueError("Missing or invalid Trace Collector credential")
             secrets[agent] = value
@@ -160,8 +142,8 @@ class CollectorAccess:
         self.lock = threading.Lock()
         self.windows = {}
 
-    def authenticate(self, handler):
-        keys = handler.headers.get_all("X-API-Key", [])
+    def authenticate(self, headers):
+        keys = headers.getlist("X-API-Key")
         matches = set()
         if len(keys) == 1 and KEY_FORMAT.fullmatch(keys[0]) is not None:
             matches = {agent for agent, secret in self.secrets.items() if compare_digest(keys[0], secret)}

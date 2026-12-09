@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: project_b
+      POSTGRES_USER: project_b
+      POSTGRES_PASSWORD: "${PROJECT_B_POSTGRES_PASSWORD:?Set PROJECT_B_POSTGRES_PASSWORD in the local .env}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "project_b", "-d", "project_b"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: "${PROJECT_B_PYTHON_IMAGE:-python:3.13-slim}"
+    image: project-b-workbench:local
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      PROJECT_B_DATABASE_URL: postgresql+psycopg://project_b@postgres/project_b
+      PGPASSWORD: "${PROJECT_B_POSTGRES_PASSWORD:?Set PROJECT_B_POSTGRES_PASSWORD in the local .env}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    image: project-b-workbench:local
+    pull_policy: never
+    env_file:
+      - path: "${PROJECT_B_ENV_FILE:-.env}"
+        required: false
+    environment:
+      PROJECT_B_DATABASE_URL: postgresql+psycopg://project_b@postgres/project_b
+      PROJECT_B_DATA_DIR: /var/lib/project-b
+      PROJECT_B_PORT: "8765"
+      PGPASSWORD: "${PROJECT_B_POSTGRES_PASSWORD:?Set PROJECT_B_POSTGRES_PASSWORD in the local .env}"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - workbench-data:/var/lib/project-b
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/health/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+    stop_grace_period: 130s
+
+volumes:
+  postgres-data:
+  workbench-data:

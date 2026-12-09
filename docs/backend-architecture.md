@@ -1,6 +1,6 @@
 # 项目 B 后端架构
 
-项目 B 在现有本地 HTTP 服务、文件持久化和单执行槽上完成内部评测。运行器接受 Fixture、已有记录或外部 Agent HTTP 运行计划。它固定测试集、用例和评分配置，保存每条执行记录，再进行独立评测。工作台启动时读取本地数据目录，空目录显示空状态。
+项目 B 由 Uvicorn 运行 FastAPI 工作台，沿用现有运行器、评测器和报告逻辑。运行器接受 Fixture、已有记录或外部 Agent HTTP 运行计划，固定测试集、用例和评分配置。工作台同时支持本地文件存储和 PostgreSQL 中心存储。离线 Run 仍由单执行槽处理。
 
 ## 模块职责
 
@@ -12,13 +12,15 @@
 | project_b/agent_adapters.py | 统一 prepare、submit、wait、collect，支持同步调用与异步任务查询 |
 | project_b/runner.py | 逐 Case、逐 repeat、逐轮执行，维持会话并构建记录 |
 | project_b/records.py | Fixture 展开、规范化记录、多轮序列、观测与指标校验 |
-| project_b/service.py | 调度、进度、失败隔离及历史重评分 |
+| project_b/service.py、project_b/run_progress.py | 本地执行槽、Trial 阶段、持久化 SSE 进度、失败隔离及历史重评分 |
 | project_b/assertions.py、project_b/checks.py | 嵌套 JSON 路径、声明式规则、四态及七维判定 |
 | project_b/judge.py | 独立语义评分、校验来源与引用、单独记录资源开销 |
 | project_b/reports.py | Case 和 Suite 统计、重复观测、JSON/HTML 报告 |
 | project_b/regression.py | 历史比较、可比条件、评分差异及兼容候选验证 |
-| project_b/store.py、project_b/api.py | 原子落盘、目录写锁、中断恢复及版本化 HTTP 接口 |
-| examples/seven_dimensions/server.py、web/project-b/ | 本地工作台与前端资源托管 |
+| project_b/store.py | 原子落盘、目录写锁及中断标记 |
+| project_b/web.py、project_b/api.py | FastAPI 请求边界、版本化路由、SSE、统一错误和同源资源 |
+| project_b/settings.py、project_b/database.py | 配置与凭据引用、SQLAlchemy 连接池及中心仓储 |
+| examples/seven_dimensions/server.py、web/project-b/ | Uvicorn 启动命令和原生工作台 |
 
 ## 评测工作流
 
@@ -63,27 +65,41 @@ flowchart LR
 - 报告从磁盘读取，支持历史格式。评测资料写入用户指定本地目录，密码和令牌从本地环境配置读取，裁判快照只保存模型、评分器版本、估算费率和配置指纹。
 - 进程持有独占目录写锁。写入使用同目录临时文件和原子替换。ACL、文件系统权限与备份由本机提供。
 
-工作台使用 Python 标准库、原生前端和本地 JSON 文件。第二阶段验收使用独立本地 HTTP Mock。 [第二阶段验收记录](phase2-verification.md)
+运行进度与 SSE 事件一起原子写入 Run 状态。事件序列覆盖 Run 开始、Trial 执行、评测与终态。应用重启时将遗留本地运行标记为中断，历史事件仍可通过游标补发。 [基础设施验收记录](infrastructure-verification.md)
 
 [API 契约](api-contract.md) · [核心数据结构](data-model.md)
 
 
 ## Trace 采集、存储与查看
 
-`trace_protocol.py` 复用 SDK v1 的运行时校验，负责按 Agent 鉴权、限流、严格 JSON 读取及上传前脱敏。`trace_store.py` 以事务写入 `traces.sqlite3`，维护关联、Span、批次与快照。`trace_api.py` 为工作台提供组合筛选、详情、导入导出。`web/project-b/trace.js` 渲染实际 API 数据，并通过 URL 恢复证据版本与选中节点。
+`trace_protocol.py` 复用 SDK v1 的运行时校验，负责按 Agent 鉴权、限流、严格 JSON 读取及上传前脱敏。Trace 仓储在 SQLite 或 PostgreSQL 事务中维护关联、Span、批次与快照。`trace_api.py` 提供组合筛选、详情、导入导出，Trace 页可通过 URL 恢复证据版本与选中节点。
 
 Runner 先保存 Trial 和本轮 Trace ID，再通过 v1 请求头调用 Agent。同步及异步 Adapter 沿用原业务响应映射。异步 Agent 应在提交阶段捕获请求头，并在执行任务中绑定 SDK 上下文。SDK Collector 可在执行期间独立持久化 Span。已配置 SDK 凭据的 Trial 在业务执行后最多额外等待约 650 ms；随后原子固定快照并把评测用记录交给 Evaluator。迟到事件仍归到原 Trace，最新页会反映变化，历史报告按照快照读取。
 
 旧事件和 SDK Span 各自保留标识与来源。Adapter 的 HTTP 业务输出及明确映射的指标继续作为执行记录。Evaluator 对旧规则优先使用已映射的对应类型事件，新断言可直接引用 `trace_spans`。文件可以由操作者关联到同 Agent 的已有 Trial，导入证据在历史和新评测快照中均不参与评分。
 
-当前运行方式为同源回环工作台。Collector 另外校验每个 Agent 的专用凭据。数据目录已有进程级写入锁，SQLite 使用 WAL 与完整同步写入。部署到其他环境时需为远程 Agent 单独提供受控 HTTPS Collector 入口。 [Trace 规格](trace-center-spec.md)
+当前运行方式为同源回环工作台。Collector 另外校验每个 Agent 的专用凭据。数据目录使用进程级写入锁。本地 SQLite 使用 WAL。PostgreSQL 连接池在事务完成后归还连接，中心写事务通过事务级锁保持原有批处理一致性。 [Trace 规格](trace-center-spec.md)
 
 ## 在线评测与监控
 
-正式 Collector 使用 Trace SQLite 保存已验证的 SDK 证据及投递计数。在线中心按信封流量标记和 Run/Trial 关联筛选，在 SQLite 一致读视图计算运行指标。存储范围一次最多 31 天、20,000 个 Trace、48 MiB 内存投影。请求规模超限时提示缩小范围。模型统计使用实际观测的 Span。Agent 汇总使用明确上报的总量或去重后的模型消耗。
+Collector 通过 Trace 仓储保存已验证的 SDK 证据及投递计数。在线中心按信封流量标记和 Run/Trial 关联筛选，在一致读视图计算运行指标。存储范围一次最多 31 天、20,000 个 Trace、48 MiB 内存投影。请求规模超限时提示缩小范围。模型统计使用实际观测的 Span。Agent 汇总使用明确上报的总量或去重后的模型消耗。
 
 在线中心通过独立的在线调度线程及一个评测执行线程保存状态。调度每 5 秒扫描启用策略、已结束规则窗口及巡检计划。线程与离线执行槽分开。确定性评测有超时、单次重试和重启恢复。巡检是在线中心调度的独立 Run，仍由原执行中心拿取单一离线执行槽。告警、候选与复核操作持久化并保留证据引用。
 
 平台把在线样本复制为已脱敏证据快照。评测结果与策略版本及发布检查版本一同冻结。Case 中心处理候选审核及数据集发布。复核联动保存待处理记录。保留期限由 PROJECT_B_ONLINE_RETENTION_DAYS 配置，默认 90 天，范围 7–365 天，仍被候选或复核引用的快照继续保留。
 
 [在线评测与监控规格](online-evaluation-monitoring-spec.md) · [验收](online-evaluation-monitoring-verification.md)
+
+## 当前 Compose 部署
+
+```mermaid
+flowchart LR
+    B[本机浏览器] --> A[FastAPI 与 Uvicorn]
+    A --> V[工作台持久化卷]
+    A --> P[(PostgreSQL)]
+    M[Alembic 迁移容器] --> P
+    M -->|迁移完成后启动| A
+    P --> D[数据库持久化卷]
+```
+
+后续 Run 与 Trial 调度、独立 Worker、故障恢复和对象存储图见基础设施规格中的目标架构。 [基础设施规格](infrastructure-spec.md#目标架构图)

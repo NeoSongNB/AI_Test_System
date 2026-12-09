@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
+from .run_progress import event, progress
+
 
 class ApiError(Exception):
     def __init__(self, status, code, message, details=None):
@@ -70,6 +72,14 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def sqlite_json_text(column, *path):
+    return f"CAST(json_extract({column}, '$.{'.'.join(path)}') AS TEXT)"
+
+
+def sqlite_json_kind(column, *path):
+    return f"json_type({column}, '$.{'.'.join(path)}')"
+
+
 def atomic_write(path, content):
     with NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w",
                             newline="\n", delete=False) as stream:
@@ -114,6 +124,9 @@ def recover_runs(root):
                 finished_cases=len(list((directory / "cases").glob("*.json"))),
                 error={"code": "INTERRUPTED", "message": "上次运行因服务重启中断。"},
             )
+            if "progress" in status:
+                progress(status)
+            event(status, "run.failed")
             write_json(status_path, status)
         request = read_json(directory / "request.json")
         receipts[request["idempotency_key"]] = request["receipt"]

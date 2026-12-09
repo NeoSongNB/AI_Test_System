@@ -33,12 +33,13 @@ async function start(file, args, env = {}) {
   const child = spawn(python, ["-u", file, ...args], { env: { ...process.env, ...env, PYTHONUTF8: "1" } });
   children.push(child);
   let stdout = "";
+  let stderr = "";
   let failure = "";
   child.stdout.on("data", (chunk) => { stdout += chunk; });
-  child.stderr.on("data", (chunk) => { failure += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
   child.on("error", (error) => { failure = error.message; });
   const url = await waitFor(() => {
-    if (child.exitCode !== null || failure) throw new Error(failure || "Server exited");
+    if (child.exitCode !== null || failure) throw new Error(failure || stderr || "Server exited");
     return stdout.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
   }, file);
   return { child, url };

@@ -124,6 +124,38 @@ class ProjectBTests(unittest.TestCase):
         pairs = {"baseline_run_id": baseline["run_id"], "candidate_run_id": candidate["run_id"]}
         return self.get(f"/comparisons?{urlencode(pairs)}"), pairs
 
+    def test_events_resume_after_disconnect_and_restart(self):
+        run = self.post("/runs", self.submission(), "events-test")["run_id"]
+        endpoint = PREFIX + f"/runs/{run}/events"
+        port = self.server.server_port
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+            conn.request("GET", endpoint)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIn("text/event-stream", response.headers["Content-Type"])
+            self.assertEqual(response.readline(), b"retry: 1000\n")
+            self.assertEqual(response.readline(), b"\n")
+            identifier = response.readline().decode().strip()
+            self.assertEqual(identifier, "id: 1")
+            self.assertEqual(response.readline(), b"event: progress.updated\n")
+            cursor = identifier.removeprefix("id: ")
+        self.wait(run)
+        self.stop_server()
+        self.start_server()
+        port = self.server.server_port
+        replay = request(port, "GET", endpoint, headers={"Last-Event-ID": cursor}).decode()
+        events = [json.loads(line.removeprefix("data: ")) for line in replay.splitlines() if line.startswith("data: ")]
+        self.assertEqual([row["event_id"] for row in events], list(range(2, 14)))
+        self.assertEqual(events[-1]["type"], "run.completed")
+        self.assertEqual(events[-1]["data"]["progress"],
+                         {"total": 2, "queued": 0, "executing": 0, "evaluating": 0, "completed": 2, "failed": 0})
+        self.assertEqual(events[-1]["event_id"], self.get(f"/runs/{run}")["event_cursor"])
+        reset = request(port, "GET", endpoint, headers={"Last-Event-ID": "9999"}).decode()
+        self.assertIn("event: progress.reset", reset)
+        status = request(port, "GET", endpoint, expected=422, headers={"Last-Event-ID": "bad"})
+        self.assertEqual(status["error"]["code"], "INVALID_REQUEST")
+        self.assertRegex(status["request_id"], "^[a-f0-9]{32}$")
+
     def test_run_and_activation_end_to_end(self):
         baseline, version = self.baseline_and_candidate()
         candidate = self.wait(self.post("/runs", self.submission(version), "candidate-run")["run_id"])

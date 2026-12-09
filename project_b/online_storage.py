@@ -5,7 +5,7 @@ import json
 import sqlite3
 from time import time
 
-from .store import conflict, missing
+from .store import conflict, missing, sqlite_json_text
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS configurations (
@@ -61,11 +61,14 @@ def encode(value):
 
 
 class OnlineStore:
+    json_text = staticmethod(sqlite_json_text)
+
     def __init__(self, path):
         self.path = path
         with self.connect(transaction=False) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+    def recover(self):
         with self.connect(write=True) as db:
             db.execute("UPDATE evaluations SET state='pending' WHERE state='running' AND attempts<2")
             db.execute("""UPDATE evaluations SET state='failed',result=?,completed=?
@@ -110,8 +113,13 @@ class OnlineStore:
 
     @staticmethod
     def config(db, kind, identity, revision=None):
-        row = db.execute("""SELECT body FROM configurations WHERE kind=? AND id=? AND (? IS NULL OR revision=?)
-                            ORDER BY revision DESC LIMIT 1""", (kind, identity, revision, revision)).fetchone()
+        where = "kind=? AND id=?"
+        args = (kind, identity)
+        if revision is not None:
+            where += " AND revision=?"
+            args += (revision,)
+        row = db.execute(f"""SELECT body FROM configurations WHERE {where}
+                             ORDER BY revision DESC LIMIT 1""", args).fetchone()
         if not row:
             raise missing("配置")
         return json.loads(row[0])

@@ -4,12 +4,12 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import json
 import logging
-import os
 import re
 from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
 
+from .settings import Settings
 from .checks import EVALUATOR_VERSION, combine, evaluate
 from .online_metrics import (DIMENSIONS, GRAINS, OBSERVED, epoch, evidence_ref, finite, group_tasks, label, monitoring,
                              now_seconds, percentile, rate, read_traces, root_agent, timestamp, trace_stats)
@@ -163,16 +163,14 @@ def scoring(frozen, evaluator, policy):
 
 
 class OnlineCenter(OnlineOperations):
-    def __init__(self, root, backend, *, background=True):
+    def __init__(self, root, backend, *, background=True, retention=None, store=None):
         self.backend = backend
-        self.store = OnlineStore(root / "online.sqlite3")
+        self.store = store if store is not None else OnlineStore(root / "online.sqlite3")
+        self.store.recover()
         self.stop = Event()
         self.wakeup = Event()
         self.inflight = None
-        try:
-            self.retention = max(7, min(365, int(os.environ.get("PROJECT_B_ONLINE_RETENTION_DAYS", "90"))))
-        except ValueError as exc:
-            raise ValueError("PROJECT_B_ONLINE_RETENTION_DAYS must be an integer") from exc
+        self.retention = Settings().online_retention_days if retention is None else retention
         self.threads = []
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="online-scoring")
         if background:
@@ -321,7 +319,7 @@ class OnlineCenter(OnlineOperations):
                               identity if parent else None])
         if db.execute("SELECT 1 FROM evaluations WHERE dedupe=?", (dedupe,)).fetchone():
             return None
-        db.execute("INSERT OR IGNORE INTO evidence_snapshots VALUES (?,?,?)", (sid, when, encoded))
+        db.execute("INSERT INTO evidence_snapshots VALUES (?,?,?) ON CONFLICT(id) DO NOTHING", (sid, when, encoded))
         db.execute("""INSERT INTO evaluations
                    (id,execution_id,policy_id,policy_revision,evaluator_version,snapshot_id,dedupe,state,created,manual,parent_id)
                    VALUES (?,?,?,?,?,?,?,'pending',?,?,?)""",
@@ -493,10 +491,11 @@ class OnlineCenter(OnlineOperations):
             raise invalid("此评测列表不支持 Span 过滤。")
         clauses = ["e.created>=?", "e.created<?"]
         arguments = [start, end]
+        json_text = self.store.json_text
         for key, value in filters.items():
-            clauses.append(f"json_extract(s.body,'$.{key}')=?")
+            clauses.append(f"{json_text('s.body', key)}=?")
             arguments.append(value)
-        for key, col in (("policy_id", "e.policy_id"), ("status", "e.state"), ("source", "json_extract(e.result,'$.sampling_mode')")):
+        for key, col in (("policy_id", "e.policy_id"), ("status", "e.state"), ("source", json_text("e.result", "sampling_mode"))):
             if key in options:
                 if key == "source":
                     clauses.append("(CASE WHEN e.manual=1 THEN 'manual' ELSE " + col + " END)=?")

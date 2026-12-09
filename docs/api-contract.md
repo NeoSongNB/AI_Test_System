@@ -45,6 +45,7 @@ Agent ID 在注册后固定。鉴权值由本机环境读取。 [Agent 配置字
 | POST | /runs | 必填 suite_id 和 suite_version。records（默认）接收 records 数组，fixture 接收 fixtures 数组，可携带 rule_version_id。external_http 接收 agent_id 和 agent_config_version。三种模式均可选 repeat_count、judge_profile、judge_model |
 | GET | /runs | 分页，支持 suite_id、suite_version、workflow、mode、status |
 | GET | /runs/{id} | 状态、当前 Case 与 repeat 索引、进度、评分器及 Suite 版本。HTTP 运行额外返回 agent 快照、total_suite_cases 与 current_external_task_id |
+| GET | /runs/{id}/events | SSE 进度流，支持 `Last-Event-ID` 和首次订阅使用的 `after` 查询参数 |
 | GET | /runs/{id}/cases/{case_id} | 单次结果。多次执行时返回已完成的 attempts。可用 query repeat_index 查看指定执行 |
 | GET | /runs/{id}/cases/{case_id}/explanation | 可选 repeat_index。返回 version、context_origin、有效 Case 上下文及各次检查解释（名称、目的、目标、实际观测状态与证据定位）；不重新评测。旧记录缺快照时按已存检查降级 |
 | GET | /runs/{id}/records | 原始 source_records 和规范化后的 records。HTTP 运行两者均为已收集的规范化记录，另返回 external_tasks |
@@ -82,7 +83,7 @@ scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rub
 
 ## 错误
 
-响应体为 error 对象，字段包括 code、message 和 details。
+响应体保留 `error.code`、`error.message` 和可选的 `error.details`，并返回顶层 `request_id`。每个经过应用处理的响应也通过 `X-Request-ID` 返回请求标识。Collector 保留 SDK v1 的错误码及精简错误详情。
 
 | HTTP | 含义与示例 |
 | --- | --- |
@@ -92,8 +93,19 @@ scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rub
 | 409 | RUN_BUSY、SUITE_FROZEN、CASE_FROZEN、SUITE_VERSION_EXISTS、CASE_VERSION_EXISTS、IDEMPOTENCY_CONFLICT、CASE_NOT_READY、RUN_NOT_COMPLETED |
 | 413 / 415 | BODY_TOO_LARGE 或 UNSUPPORTED_MEDIA_TYPE |
 | 422 | INVALID_REQUEST，字段、规则、路径、版本、输入关联或幂等键无效 |
-| 503 | JUDGE_NOT_CONFIGURED 或 SERVER_STOPPING |
-| 500 | INTERNAL_ERROR，返回供定位的 error_id |
+| 408 | REQUEST_TIMEOUT，读取请求体超时 |
+| 503 | JUDGE_NOT_CONFIGURED、SERVER_STOPPING 或 DATABASE_UNAVAILABLE |
+| 500 | INTERNAL_ERROR，可用 request_id 关联服务日志 |
+
+## 实验进度与健康检查
+
+进度流返回 `text/event-stream`，事件包含 `event_id`、`run_id`、`trial_id`、`type` 和 `data`。Trial 事件带 `case_id` 和 `repeat_index`。事件类型包括 `run.started`、`trial.started`、`trial.completed`、`trial.failed`、`evaluation.started`、`evaluation.completed`、`progress.updated`、`run.completed` 和 `run.failed`。
+
+最近 128 个事件随 Run 状态原子持久化，事件编号在同一 Run 内递增。客户端可先读取 `GET /runs/{id}` 的 `event_cursor`，用 `after` 开始订阅。自动重连时 `Last-Event-ID` 优先。游标早于可用历史时，`progress.reset` 提供完整 Run 状态。连接每 15 秒保活，终止后关闭。切回轮询时读取完整状态。
+
+进度计数包括总 Trial、排队、Agent 执行中、评测中、完成和失败。Rubric 评分为 fail 的 Trial 仍可正常完成评测。报告及单题证据继续使用原详情和 Trace 接口。
+
+`GET /health/live` 和 `GET /health/ready` 位于 `/api/v1` 之外，沿用工作台回环校验。就绪接口核对工作台状态。配置 PostgreSQL 后，也检查数据库连接和 Alembic 版本。
 
 [核心数据结构](data-model.md)
 

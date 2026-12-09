@@ -2,11 +2,10 @@
 """HTTP endpoints mounted on the existing localhost workbench."""
 
 import json
-import logging
 import re
-import socket
-from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from dataclasses import dataclass
+from typing import Protocol
+from urllib.parse import parse_qs
 
 from . import online_api
 from .case_center import REVIEW_STATES, SOURCES
@@ -17,7 +16,6 @@ from .store import ApiError, conflict, invalid, missing
 from . import trace_api
 
 
-LOGGER = logging.getLogger(__name__)
 MAX_BODY_BYTES = 1024 * 1024
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SUITE_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/cases(?:/([^/]+)/spec)?")
@@ -30,6 +28,20 @@ AGENT_PATH = re.compile(r"/agents/([^/]+)(?:/(versions)(?:/([^/]+))?)?")
 RULE_PATH = re.compile(r"/rule-versions/([^/]+)(/activate)?")
 CENTER_SUITE = re.compile(r"/suites/([^/]+)/versions(?:/([^/]+)(?:/(publish|members|export|diff))?)?")
 CENTER_CANDIDATE = re.compile(r"/candidates/([a-f0-9]{32})")
+
+
+class RequestHeaders(Protocol):
+    def get(self, name, default=None): ...
+
+    def getlist(self, name): ...
+
+
+@dataclass(frozen=True)
+class ApiRequest:
+    command: str
+    headers: RequestHeaders
+    body: bytes = b""
+    collector_agents: frozenset[str] = frozenset()
 
 
 def parameters(query, allowed=()):
@@ -55,6 +67,13 @@ def choice(query, key, values, required=False):
     return value
 
 
+def repeat_index(query):
+    try:
+        return int(query["repeat_index"]) if "repeat_index" in query else None
+    except ValueError as exc:
+        raise invalid("repeat_index 须为整数。") from exc
+
+
 def reject_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
@@ -63,25 +82,16 @@ def read_body(handler):
     media_type = handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
     if media_type != "application/json":
         raise ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "请使用 application/json。")
-    try:
-        length = int(handler.headers.get("Content-Length", "0"))
-    except ValueError as exc:
-        raise ApiError(400, "INVALID_LENGTH", "请求长度无效。") from exc
-    if length > MAX_BODY_BYTES:
-        raise ApiError(413, "BODY_TOO_LARGE", "请求体超过 1 MiB。")
-    if length < 1:
+    if not handler.body:
         raise ApiError(400, "INVALID_JSON", "请求体不能为空。")
     try:
-        raw = handler.rfile.read(length)
-        if len(raw) != length:
-            raise ValueError("incomplete body")
-        return json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+        return json.loads(handler.body.decode("utf-8"), parse_constant=reject_constant)
     except (ValueError, RecursionError) as exc:
         raise ApiError(400, "INVALID_JSON", "请求不是有效的 UTF-8 JSON。") from exc
 
 
 def request_key(handler):
-    keys = handler.headers.get_all("Idempotency-Key", [])
+    keys = handler.headers.getlist("Idempotency-Key")
     if len(keys) != 1 or not KEY_PATTERN.fullmatch(keys[0]):
         raise invalid("写请求需要一个有效的 Idempotency-Key。")
     return keys[0]
@@ -214,11 +224,7 @@ def read_route(backend, path, query):
         return backend.list_runs(args, *pagination)
     if match := EXPLANATION_PATH.fullmatch(path):
         args = parameters(query, ("repeat_index",))
-        try:
-            index = int(args["repeat_index"]) if "repeat_index" in args else None
-        except ValueError as exc:
-            raise invalid("repeat_index 须为整数。") from exc
-        return backend.case_explanation(match[1], match[2], index)
+        return backend.case_explanation(match[1], match[2], repeat_index(args))
     if match := RUN_PATH.fullmatch(path):
         run_id, resource, case_id = match.groups()
         if resource == "report":
@@ -226,8 +232,7 @@ def read_route(backend, path, query):
             return backend.report(run_id, choice(args, "format", ("json", "html")) or "json")
         if case_id is not None:
             args = parameters(query, ("repeat_index",))
-            index = int(args["repeat_index"]) if "repeat_index" in args else None
-            return backend.case_result(run_id, case_id, index)
+            return backend.case_result(run_id, case_id, repeat_index(args))
         parameters(query)
         if resource == "records":
             return backend.records(run_id)
@@ -285,65 +290,23 @@ def write_route(backend, path, handler, query):
     raise missing("接口")
 
 
-def dispatch(handler, path):
-    backend = handler.server.project_b
-    resource = path[len("/api/v1"):]
+def dispatch(backend, online, resource, raw_query, handler):
     try:
-        if backend is None:
-            raise missing("接口")
-        query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True, max_num_fields=20)
-        center_prefix = "/case-center/"
-        center_path = resource[len(center_prefix) - 1:] if resource.startswith(center_prefix) else None
-        if trace_api.handles(resource):
-            status, payload = trace_api.route(backend, resource, query, handler)
-        elif online_api.matches(resource):
-            status, payload = online_api.route(handler.server.online, resource, handler, query)
-        elif handler.command == "GET":
-            with backend.lock:
-                backend.ensure_catalog_ready()
-                payload = center_read(backend.case_center, center_path, query) if center_path else read_route(backend, resource, query)
-            status = 200
-        else:
-            with backend.lock:
-                backend.ensure_catalog_ready()
-            status, payload = (center_write(backend, center_path, handler, query) if center_path
-                               else write_route(backend, resource, handler, query))
-    except ApiError as exc:
-        status, payload = exc.status, exc.body
-        if resource == '/traces' and handler.command == 'POST':
-            payload['error'].pop('details', None)
-    except ValueError:
-        error = invalid("请求参数无法解析。")
-        status, payload = error.status, error.body
-    except Exception:
-        error_id = uuid4().hex
-        LOGGER.error("Project B request failed: %s", error_id)
-        status, payload = 500, {"error": {"code": "INTERNAL_ERROR", "message": "服务未能完成请求。",
-                                          "details": {"error_id": error_id}}}
-    if resource == '/traces' and handler.command == 'POST' and status >= 500:
-        payload = {'error': {'code': 'SERVER_ERROR', 'message': 'Trace Collector could not commit the batch.'}}
-    if isinstance(payload, bytes):
-        handler._send(status, payload, "text/html; charset=utf-8")
-    else:
-        if trace_api.handles(resource):
-            try:
-                handler._send(status, payload)
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError):
-                return
-            if handler.command == "POST" and status >= 400 and not getattr(handler, "trace_body_consumed", False):
-                finish_trace_rejection(handler)
-        else:
-            handler._send(status, payload)
-
-
-def finish_trace_rejection(handler):
-    # Send the error before draining. Closing a socket with unread request bytes
-    # can reset it on Windows before the SDK receives the HTTP status.
-    try:
-        handler.connection.shutdown(socket.SHUT_WR)
-        handler.connection.settimeout(0.2)
-        for _ in range(32):
-            if not handler.rfile.read1(16 * 1024):
-                break
-    except OSError:
-        pass
+        query = parse_qs(raw_query, keep_blank_values=True, max_num_fields=20)
+    except ValueError as exc:
+        raise invalid("请求参数无法解析。") from exc
+    center_prefix = "/case-center/"
+    center_path = resource[len(center_prefix) - 1:] if resource.startswith(center_prefix) else None
+    if trace_api.handles(resource):
+        return trace_api.route(backend, resource, query, handler)
+    if online_api.matches(resource):
+        return online_api.route(online, resource, handler, query)
+    if handler.command == "GET":
+        with backend.lock:
+            backend.ensure_catalog_ready()
+            return 200, (center_read(backend.case_center, center_path, query) if center_path
+                         else read_route(backend, resource, query))
+    with backend.lock:
+        backend.ensure_catalog_ready()
+    return (center_write(backend, center_path, handler, query) if center_path
+            else write_route(backend, resource, handler, query))

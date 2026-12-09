@@ -168,20 +168,23 @@ def trace_stats(trace):
 
 
 def read_traces(store, start, end, filters):
-    """Read one consistent SQLite view of authorized and already scrubbed Collector records."""
+    """Read one consistent view of authorized and already scrubbed Collector records."""
     if store is None:
         return []
     # Trust an authenticated SDK publisher or a Collector operator import. Run-linked evidence is always excluded.
+    json_text = store.json_text
+    effective_time = (
+        f"CASE WHEN {json_text('t.envelope', 'metadata', 'operator_import')} IN ('1','true') "
+        "AND substr(t.start_time,1,10)='2000-01-01' "
+        "THEN t.created_at ELSE coalesce(t.start_time,t.created_at) END"
+    )
     conditions = ["(t.sdk=1 OR t.imported=1)", "t.run_id IS NULL", "t.trial_id IS NULL",
-                  "json_extract(t.envelope,'$.metadata.traffic_source')='online'",
-                  """NOT EXISTS(SELECT 1 FROM evidence original WHERE original.agent_id=t.agent_id
+                  f"{json_text('t.envelope', 'metadata', 'traffic_source')}='online'",
+                  f"""NOT EXISTS(SELECT 1 FROM evidence original WHERE original.agent_id=t.agent_id
                      AND original.trace_id=t.trace_id AND original.source='import-original' AND
-                     (json_extract(original.content,'$.declared.run_id') IS NOT NULL OR
-                      json_extract(original.content,'$.declared.trial_id') IS NOT NULL))""",
-                  "CASE WHEN json_extract(t.envelope,'$.metadata.operator_import')=1 AND t.start_time LIKE '2000-01-01%' "
-                  "THEN t.created_at ELSE coalesce(t.start_time,t.created_at) END>=?",
-                  "CASE WHEN json_extract(t.envelope,'$.metadata.operator_import')=1 AND t.start_time LIKE '2000-01-01%' "
-                  "THEN t.created_at ELSE coalesce(t.start_time,t.created_at) END<?"]
+                     ({json_text('original.content', 'declared', 'run_id')} IS NOT NULL OR
+                      {json_text('original.content', 'declared', 'trial_id')} IS NOT NULL))""",
+                  f"{effective_time}>=?", f"{effective_time}<?"]
     args = [timestamp(start), timestamp(end)]
     for key in ("agent_id", "agent_version"):
         if key in filters:
@@ -189,21 +192,22 @@ def read_traces(store, start, end, filters):
             args.append(filters[key])
     for key in ("environment_id", "task_type"):
         if key in filters:
-            conditions.append(f"json_extract(t.envelope,'$.metadata.{key}')=?")
+            conditions.append(f"{json_text('t.envelope', 'metadata', key)}=?")
             args.append(filters[key])
     for key in ("model", "skill", "tool"):
         if key in filters:
             aliases = [name for name, kind in LABELS.items() if kind == key]
             conditions.append(f"""EXISTS (SELECT 1 FROM spans s WHERE s.agent_id=t.agent_id AND s.trace_id=t.trace_id
                 AND s.source IN ('sdk','import') AND lower(s.type) IN ({','.join('?' for _ in aliases)})
-                AND coalesce(json_extract(s.payload,'$.metadata.{key}'),json_extract(s.payload,'$.metadata.{key}_name'),s.name)=?)""")
+                AND coalesce({json_text('s.payload', 'metadata', key)},
+                             {json_text('s.payload', 'metadata', key + '_name')},s.name)=?)""")
             args.extend([*aliases, filters[key]])
     where = " AND ".join(conditions)
     with store.connect(snapshot=True) as db:
         rows = db.execute(f"""SELECT t.agent_id,t.trace_id,coalesce(d.duplicates,0) AS duplicate_count,
                       coalesce(d.conflicts,0) AS conflict_count,(SELECT min(received_at) FROM evidence e
                       WHERE e.agent_id=t.agent_id AND e.trace_id=t.trace_id AND e.source IN ('sdk','import')
-                      AND json_type(e.content,'$.end')='object') AS received_end_at
+                      AND {store.json_kind('e.content', 'end')}='object') AS received_end_at
                       FROM traces t LEFT JOIN (SELECT agent_id,trace_id,sum(duplicate_count) AS duplicates,
                        sum(conflict_count) AS conflicts FROM trace_delivery WHERE minute>=? AND minute<=?
                        GROUP BY agent_id,trace_id) d USING(agent_id,trace_id) WHERE {where}

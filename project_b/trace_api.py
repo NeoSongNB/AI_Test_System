@@ -186,14 +186,13 @@ def route(backend, path, query, handler):
     method = handler.command
     if method == "POST" and path == "/traces":
         arguments(query)
-        allowed = backend.trace_access.authenticate(handler)
-        batch = read_upload(handler)
+        batch = read_upload(handler.body)
         with backend.lock:
-            backend.trace_access.authorize(batch, allowed, backend.agents)
+            backend.trace_access.authorize(batch, handler.collector_agents, backend.agents)
         return 200, store.ingest(batch, tuple(backend.trace_access.secrets.values()))
     if method == "POST" and path in {"/traces/import", "/traces/import/validate"}:
         arguments(query)
-        return accept_import(backend, read_upload(handler, IMPORT_LIMIT), path.endswith("/validate"))
+        return accept_import(backend, read_upload(handler.body), path.endswith("/validate"))
     if match := TRIAL.fullmatch(path):
         arguments(query)
         run, trial, snapshot = match.groups()

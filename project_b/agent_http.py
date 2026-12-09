@@ -5,13 +5,13 @@ from dataclasses import dataclass
 import http.client
 from ipaddress import ip_address
 import json
-import os
 from queue import Empty, Queue
 import socket
 import ssl
 from threading import BoundedSemaphore, Thread, Timer
 from time import monotonic
 
+from .settings import setting
 from .agent_registry import base_url
 from .mapping import validate_depth
 
@@ -75,7 +75,7 @@ def resolve(host, port, deadline):
 
 
 def trusted_private(origin):
-    entries = os.environ.get("PROJECT_B_AGENT_ALLOWED_ORIGINS", "").split(",")
+    entries = setting("PROJECT_B_AGENT_ALLOWED_ORIGINS").split(",")
     return any(entry.strip().lower().rstrip("/") == origin.geturl().lower() for entry in entries)
 
 

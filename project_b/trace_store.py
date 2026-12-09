@@ -6,7 +6,7 @@ import json
 import sqlite3
 from uuid import uuid4
 
-from .store import ApiError, conflict, missing
+from .store import ApiError, conflict, missing, sqlite_json_kind, sqlite_json_text
 from .trace_protocol import canonical, digest, scrub, scrub_wire
 
 MAX_SPANS = 4096
@@ -66,6 +66,8 @@ DETAIL_FIELDS = ("agent_id", "trace_id", "agent_version", "declared_version", "r
                  "turn_index", "created_at", "updated_at", "execution_status", "collection_status",
                  "start_time", "end_time", "duration_ms", "received_span_count", "expected_span_count",
                  "legacy_event_count", "token_usage", "has_error")
+LIST_ORDER = {"time": "t.created_at DESC", "duration": "t.duration_ms DESC NULLS LAST, t.created_at DESC"}
+LIST_QUERY = "SELECT t.* FROM traces t{where} ORDER BY {order}, t.agent_id, t.trace_id LIMIT ? OFFSET ?"
 
 
 def stamp():
@@ -127,6 +129,11 @@ def span_view(row, issues):
 
 
 class TraceStore:
+    json_text = staticmethod(sqlite_json_text)
+    json_kind = staticmethod(sqlite_json_kind)
+    raw_evidence_bytes_sql = "length(CAST(content AS BLOB))"
+    storage_error = sqlite3.Error
+
     def __init__(self, path):
         self.path = path
         with self.connect() as db:
@@ -152,7 +159,7 @@ class TraceStore:
 
     def trial(self, run_id, case_id, repeat_index, agent_id):
         with self.connect(write=True) as db:
-            db.execute("INSERT OR IGNORE INTO trials VALUES (?,?,?,?,?)",
+            db.execute("INSERT INTO trials VALUES (?,?,?,?,?) ON CONFLICT(run_id,case_id,repeat_index) DO NOTHING",
                        (uuid4().hex, run_id, case_id, repeat_index, agent_id))
             return db.execute("SELECT trial_id FROM trials WHERE run_id=? AND case_id=? AND repeat_index=?",
                               (run_id, case_id, repeat_index)).fetchone()[0]
@@ -192,8 +199,8 @@ class TraceStore:
     @staticmethod
     def record_delivery(db, key, minute, duplicates, conflicts):
         db.execute("""INSERT INTO trace_delivery VALUES (?,?,?,?,?) ON CONFLICT(agent_id,trace_id,minute)
-                      DO UPDATE SET duplicate_count=duplicate_count+excluded.duplicate_count,
-                      conflict_count=conflict_count+excluded.conflict_count""",
+                      DO UPDATE SET duplicate_count=trace_delivery.duplicate_count+excluded.duplicate_count,
+                      conflict_count=trace_delivery.conflict_count+excluded.conflict_count""",
                    (*key, minute, duplicates, conflicts))
 
     def record_delivery_conflict(self, key):
@@ -202,7 +209,7 @@ class TraceStore:
             with self.connect(write=True) as db:
                 if self.find(db, key):
                     self.record_delivery(db, key, stamp()[:16], 0, 1)
-        except sqlite3.Error:
+        except self.storage_error:
             # Preserve the Collector's conflict response if diagnostic storage is unavailable.
             pass
 
@@ -275,7 +282,7 @@ class TraceStore:
 
     @staticmethod
     def evidence(db, key, source, fingerprint, value, when, batch_id, span_ids):
-        db.execute("INSERT OR IGNORE INTO evidence VALUES (?,?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                    (*key, source, fingerprint, canonical(value), when, canonical(span_ids), batch_id))
 
     def legacy(self, key, events, status, secrets, *, tokens=None, raw=None):
@@ -361,7 +368,7 @@ class TraceStore:
         stored = self.span_rows(db, key)
         normalized = [span for span in stored if span["seq"] is None]
         legacy_count = len(stored) - len(normalized)
-        raw_size = db.execute("""SELECT coalesce(sum(length(CAST(content AS BLOB))),0)
+        raw_size = db.execute(f"""SELECT coalesce(sum({self.raw_evidence_bytes_sql}),0)
                                 FROM evidence WHERE agent_id=? AND trace_id=?""", key).fetchone()[0]
         if len(stored) > MAX_SPANS or raw_size > MAX_TRACE_BYTES:
             raise self.trace_conflict(key)
@@ -399,7 +406,7 @@ class TraceStore:
                      duration_ms=?, received_span_count=?, expected_span_count=?, legacy_event_count=?, token_usage=?, has_error=?, issues=?,
                      updated_at=? WHERE agent_id=? AND trace_id=?""",
                    (status, row["http_status"] or end.get("status"), start, finish, round(elapsed, 3) if elapsed is not None else None,
-                    received, expected, legacy_count, tokens, has_error, canonical(issues), when, *key))
+                    received, expected, legacy_count, tokens, int(has_error), canonical(issues), when, *key))
 
     @staticmethod
     def plan(filters):
@@ -416,10 +423,12 @@ class TraceStore:
                                   AND s.trace_id=t.trace_id AND lower(s.type)=lower(?))""")
                 args.append(value)
             elif key == "q":
-                clauses.append("""(instr(lower(t.trace_id),lower(?)) OR instr(lower(t.agent_id),lower(?))
-                                  OR instr(lower(coalesce(t.case_id,'')),lower(?)) OR EXISTS (SELECT 1 FROM spans s
-                                  WHERE s.agent_id=t.agent_id AND s.trace_id=t.trace_id AND instr(lower(s.name),lower(?))))""")
-                args.extend([value] * 4)
+                clauses.append("""(lower(t.trace_id) LIKE lower(?) ESCAPE '!' OR lower(t.agent_id) LIKE lower(?) ESCAPE '!'
+                                  OR lower(t.case_id) LIKE lower(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM spans s
+                                  WHERE s.agent_id=t.agent_id AND s.trace_id=t.trace_id
+                                    AND lower(s.name) LIKE lower(?) ESCAPE '!'))""")
+                escaped = value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                args.extend([f"%{escaped}%"] * 4)
             elif key in {"start", "end"}:
                 clauses.append("t.created_at >= ?" if key == "start" else "t.created_at <= ?")
                 args.append(value)
@@ -432,19 +441,18 @@ class TraceStore:
 
     def query(self, filters, offset, limit, sort):
         where, args = self.plan(filters)
-        order = {"time": "t.created_at DESC", "duration": "t.duration_ms DESC, t.created_at DESC"}[sort]
         with self.connect(snapshot=True) as db:
             total = db.execute("SELECT count(*) FROM traces t" + where, args).fetchone()[0]
-            rows = db.execute("SELECT t.* FROM traces t" + where +
-                              f" ORDER BY {order}, t.agent_id, t.trace_id LIMIT ? OFFSET ?", (*args, limit, offset))
+            rows = db.execute(LIST_QUERY.format(where=where, order=LIST_ORDER[sort]), (*args, limit, offset))
             return {"items": [project(row) for row in rows], "total": total, "offset": offset, "limit": limit}
 
     def summary(self, filters):
         where, args = self.plan(filters)
         with self.connect() as db:
             row = db.execute("""SELECT count(*) AS trace_count,
-                              coalesce(sum(collection_status IN ('complete','empty')),0) AS complete_count,
-                              coalesce(sum(execution_status IN ('failed','error','cancelled') OR collection_status='partial' OR has_error=1),0) AS anomaly_count,
+                              count(*) FILTER (WHERE collection_status IN ('complete','empty')) AS complete_count,
+                              count(*) FILTER (WHERE execution_status IN ('failed','error','cancelled') OR
+                                                   collection_status='partial' OR has_error=1) AS anomaly_count,
                               avg(duration_ms) AS average_duration_ms,
                               coalesce(sum(received_span_count+legacy_event_count),0) AS span_count
                               FROM traces t""" + where, args).fetchone()
@@ -480,9 +488,9 @@ class TraceStore:
         if not self.find(db, key):
             raise missing("Trace")
         total = db.execute("SELECT count(*) FROM evidence WHERE agent_id=? AND trace_id=?", key).fetchone()[0]
-        rows = db.execute("""SELECT source, fingerprint, content, received_at, span_ids, batch_id FROM evidence
-                           WHERE agent_id=? AND trace_id=? ORDER BY received_at, rowid LIMIT ? OFFSET ?""",
-                          (*key, limit, offset))
+        sql = """SELECT source, fingerprint, content, received_at, span_ids, batch_id FROM evidence
+                 WHERE agent_id=? AND trace_id=? ORDER BY received_at, source, fingerprint"""
+        rows = db.execute(sql + " LIMIT ? OFFSET ?", (*key, limit, offset)) if limit >= 0 else db.execute(sql, key)
         return {"items": [{**dict(row), "content": json.loads(row["content"]), "span_ids": json.loads(row["span_ids"])}
                           for row in rows], "total": total, "offset": offset, "limit": limit}
 

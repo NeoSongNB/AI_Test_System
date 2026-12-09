@@ -5,7 +5,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .agent_registry import AgentRegistry, agent_snapshot, credential
 from .case_center import CaseCenter, standards
@@ -18,6 +18,7 @@ from .judge import Judge
 from .regression import compare, compare_runs
 from .reports import build_report, render_report
 from .runner import MODE as EXTERNAL_MODE, execute_case, execution_plan
+from .run_progress import event, progress, public_status
 from .store import ApiError, atomic_write, conflict, create_run, fields, fingerprint, invalid, is_run_id, lock_directory, missing, now
 from .store import read_json, recover_runs, run_dir, write_json
 from .trace_integration import TrialCapture, bind_snapshot
@@ -43,7 +44,7 @@ def paginate(items, offset, limit):
 
 
 class Backend:
-    def __init__(self, root, execution_slot):
+    def __init__(self, root, execution_slot, *, traces=None):
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
         self.directory_lock = lock_directory(root)
@@ -53,12 +54,12 @@ class Backend:
         self.worker = None
         self.closed = False
         try:
-            self.initialize(root)
+            self.initialize(root, traces)
         except Exception:
             self.directory_lock.close()
             raise
 
-    def initialize(self, root):
+    def initialize(self, root, traces):
         self.runs = root / "runs"
         self.rules = root / "rules"
         self.runs.mkdir(exist_ok=True)
@@ -67,7 +68,7 @@ class Backend:
         self.case_center = CaseCenter(self, root)
         self.agents = AgentRegistry(root)
         self.trace_access = CollectorAccess()
-        self.traces = TraceStore(root / "traces.sqlite3")
+        self.traces = traces if traces is not None else TraceStore(root / "traces.sqlite3")
         self.suites = self.catalog.suites
         for workflow in self.workflows:
             self.ensure_rule_set(workflow)
@@ -289,6 +290,8 @@ class Backend:
             status.update(agent=source["agent"], total_suite_cases=len(case_versions))
         request = {"idempotency_key": key, "receipt": receipt,
                    "parameters": {field: payload[field] for field in payload if field not in ("records", "fixtures")}}
+        progress(status)
+        event(status, "progress.updated")
         if not self.slot.acquire(blocking=False):
             raise conflict("RUN_BUSY", "已有评测正在执行。", {"active_run_id": self.current_run})
         try:
@@ -374,12 +377,17 @@ class Backend:
             status["current_external_task_id"] = None
         status.update(status="failed", current_case_id=None, current_repeat_index=None, finished_at=now(),
                       error={"code": code, "message": "评测未能完成。"}, report_url=None)
+        progress(status)
+        event(status, "run.failed")
         write_json(path, status)
 
     def work(self, directory, status, suite, records, judge, agent):
         path = directory / "status.json"
         try:
             status.update(status="running", started_at=now())
+            event(status, "run.started")
+            with self.lock:
+                write_json(path, status)
             rows, collected_records, external_tasks = [], [], []
             if agent:
                 (directory / "executions").mkdir()
@@ -387,11 +395,19 @@ class Backend:
             for record in records:
                 case = case_map[record["case_id"]]
                 status.update(current_case_id=case["case_id"], current_repeat_index=record["repeat_index"])
+                filename = f"{case['case_id']}.{record['repeat_index']}.json"
+                trial_id = uuid5(NAMESPACE_URL, f"/api/v1/runs/{status['run_id']}/trials/{filename}").hex
                 if agent:
                     status["current_external_task_id"] = None
+                    config, secret = agent
+                    capture = TrialCapture(self.traces, record, config, (*self.trace_access.secrets.values(), secret),
+                                           config["agent_id"] in self.trace_access.secrets)
+                    trial_id = capture.trial_id
+                trial = {"trial_id": trial_id, "case_id": case["case_id"], "repeat_index": record["repeat_index"]}
+                progress(status, "executing" if agent else "evaluating")
+                event(status, "trial.started", **trial)
                 with self.lock:
                     write_json(path, status)
-                filename = f"{case['case_id']}.{record['repeat_index']}.json"
                 if agent:
                     def submitted(turn, identity):
                         with self.lock:
@@ -401,15 +417,17 @@ class Backend:
                             status["current_external_task_id"] = identity
                             write_json(path, status)
 
-                    config, secret = agent
-                    capture = TrialCapture(self.traces, record, config,
-                                           (*self.trace_access.secrets.values(), secret),
-                                           config['agent_id'] in self.trace_access.secrets)
                     record = execute_case(record, case, suite, config, secret, submitted, capture)
                     record["traffic_source"] = status.get("traffic_source", "offline")
                     with self.lock:
                         write_json(directory / "executions" / filename, record)
                     collected_records.append(record)
+                if agent:
+                    status["current_external_task_id"] = None
+                progress(status, "evaluating")
+                event(status, "evaluation.started", **trial)
+                with self.lock:
+                    write_json(path, status)
                 view = dict(record)
                 try:
                     callback = (lambda spec: judge.evaluate(case, view, spec)) if judge else {}
@@ -433,6 +451,11 @@ class Backend:
                     write_json(directory / "cases" / filename, result)
                     rows.append(result)
                     status["finished_cases"] = len(rows)
+                    failed = bool(result.get("evaluation_error") or (record.get("execution") or {}).get("status") == "failed")
+                    progress(status, failed_trial=failed)
+                    event(status, "evaluation.completed", **trial)
+                    event(status, "trial.failed" if failed else "trial.completed", **trial)
+                    event(status, "progress.updated", **trial)
                     write_json(path, status)
             final_status = {**status, "status": "completed", "current_case_id": None, "current_repeat_index": None,
                             "finished_at": now(), "report_url": f"/api/v1/runs/{status['run_id']}/report"}
@@ -440,7 +463,9 @@ class Backend:
                 final_status["current_external_task_id"] = None
                 with self.lock:
                     write_json(directory / "records.json", collected_records)
-            report = build_report(final_status, rows, suite)
+            progress(final_status)
+            event(final_status, "run.completed")
+            report = build_report(public_status(final_status), rows, suite)
             write_json(directory / "report.json", report)
             atomic_write(directory / "report.html", render_report(report))
             # Do not expose a completed run before the execution slot is ready for its successor.
@@ -458,7 +483,7 @@ class Backend:
                     self.slot.release()
 
     def run_statuses(self):
-        return [read_json(path / "status.json") for path in self.runs.iterdir()
+        return [public_status(read_json(path / "status.json")) for path in self.runs.iterdir()
                 if is_run_id(path.name) and (path / "status.json").is_file()]
 
     def list_runs(self, filters, offset, limit):
@@ -466,7 +491,11 @@ class Backend:
         return paginate(sorted(matching, key=lambda row: (row["created_at"], row["run_id"]), reverse=True), offset, limit)
 
     def run_status(self, run_id):
-        return read_json(run_dir(self.runs, run_id) / "status.json")
+        return public_status(self.read_run_state(run_id))
+
+    def read_run_state(self, run_id):
+        with self.lock:
+            return read_json(run_dir(self.runs, run_id) / "status.json")
 
     def case_result(self, run_id, case_id, index=None):
         status = self.run_status(run_id)
