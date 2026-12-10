@@ -378,10 +378,11 @@ class TraceStore:
             raise self.trace_conflict(key)
         issues = graph_issues(normalized)
         if row["envelope_hash"]:
-            if issues or end and expected != received or row["sealed"] and not end:
-                status = "partial"
-            elif not end:
+            if not end and not row["sealed"]:
+                # A finished child can arrive while its parent is still running.
                 status = "collecting"
+            elif not end or issues or expected != received:
+                status = "partial"
             else:
                 status = "complete" if received else "empty"
         elif row["http"] or row["imported"]:
