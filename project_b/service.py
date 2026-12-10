@@ -248,11 +248,13 @@ class Backend:
 
     def start_external(self, payload, key, digest, traffic_source=None):
         fields(payload, ("mode", "agent_id", "agent_config_version", "suite_id", "suite_version"),
-               ("repeat_count", "judge_profile", "judge_model", "evaluator_version_id"))
+               ("repeat_count", "judge_profile", "judge_model", "evaluator_version_id", "environment_id"))
         config = self.agents.config(payload["agent_id"], payload["agent_config_version"])
         suite = self.selected_evaluator(self.suite(payload["suite_id"], payload["suite_version"]), payload)
         repeat = payload.get("repeat_count", 1)
-        plan = execution_plan(suite, config, repeat)
+        if "environment_id" in payload and not identifier(payload["environment_id"]):
+            raise invalid("environment_id 须为有效的环境标识。")
+        plan = execution_plan(suite, config, repeat, payload.get("environment_id"))
         secret = credential(config["auth"])
         judge = self.configure_judge(suite, payload)
         return self.begin(payload, key, digest, suite, plan, [], judge, EXTERNAL_MODE, repeat,
@@ -364,7 +366,7 @@ class Backend:
         self.condition.notify_all()
         return receipt["status"], receipt["body"]
 
-    def rescore(self, run_id, payload, key):
+    def rescore(self, run_id, payload, key, *, allow_draft_evaluator=False):
         digest = fingerprint({"source_run_id": run_id, "body": payload})
         with self.lock:
             self.ensure_open()
@@ -426,7 +428,11 @@ class Backend:
                 normalized["scoring_snapshot"].pop("evaluator", None)
             elif suite.get("evaluator_snapshot"):
                 normalized["evaluator_snapshot"] = suite["evaluator_snapshot"]
-            normalized = self.selected_evaluator(normalized, payload)
+            if allow_draft_evaluator:
+                from .evaluator_center import apply_to_suite
+                normalized, _ = apply_to_suite(self, normalized, payload["evaluator_version_id"], allow_draft=True)
+            else:
+                normalized = self.selected_evaluator(normalized, payload)
             judge = self.configure_judge(normalized, payload)
             return self.begin(payload, key, digest, normalized, records, raw, judge, "rescore", repeat,
                               source.get("rule_version_id"), source=source)

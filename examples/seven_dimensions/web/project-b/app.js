@@ -1483,6 +1483,7 @@ function syncRunInputs() {
   const external = normal && $("run-mode").value === "external_http";
   const chooseSuite = normal && (external || state.runForm.publishedOnly || !state.runForm.suite);
   $("run-external").hidden = !external;
+  $("run-environment").disabled = !external;
   $("run-suite-fields").hidden = !chooseSuite;
   $("run-file-fields").hidden = external;
   $("run-suite").hidden = chooseSuite;
@@ -1619,6 +1620,7 @@ $("run-form").addEventListener("submit", (event) => {
       Object.assign(payload, { mode: "external_http", agent_id: $("run-agent").value,
         agent_config_version: $("run-agent-version").value, suite_id: $("run-suite-id").value,
         suite_version: $("run-suite-version").value, repeat_count: Number($("run-repeat").value) });
+      if ($("run-environment").value.trim()) payload.environment_id = $("run-environment").value.trim();
     } else {
       const suite = getRunSuite();
       if (!suite?.suite_id || !suite.suite_version) throw new RequestError("请先选择评测集版本。");

@@ -14,7 +14,7 @@ from .store import ApiError, invalid, now
 MODE = "external_http"
 
 
-def execution_plan(suite, config, repeat):
+def execution_plan(suite, config, repeat, environment_id=None):
     if type(repeat) is not int or not 1 <= repeat <= MAX_REPEATS:
         raise invalid(f"repeat_count 须在 1 到 {MAX_REPEATS} 之间。")
     cases = [case for case in suite["cases"] if case["enabled"]]
@@ -22,7 +22,7 @@ def execution_plan(suite, config, repeat):
         raise invalid(f"运行须包含启用用例且执行次数不得超过 {MAX_ATTEMPTS}。")
     if config["session_mode"] == "stateless" and any(len(case["turns"]) > 1 for case in cases):
         raise invalid("当前 Agent 为 stateless，无法执行需要上下文的多轮用例。")
-    environment = f"{config['agent_id']}-v{config['config_version']}"
+    environment = environment_id or f"{config['agent_id']}-v{config['config_version']}"
     return [{"case_id": case["case_id"], "repeat_index": index, "environment_id": environment, "data_kind": MODE}
             for case in cases for index in range(repeat)]
 

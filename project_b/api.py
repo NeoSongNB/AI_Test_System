@@ -302,7 +302,7 @@ def dispatch(backend, online, resource, raw_query, handler):
     if evaluator_api.handles(resource):
         return evaluator_api.route(backend, resource, query, handler)
     if attribution_api.handles(resource):
-        return attribution_api.route(backend, resource, query, handler)
+        return attribution_api.route(backend, resource, query, handler, online=online)
     if trace_api.handles(resource):
         return trace_api.route(backend, resource, query, handler)
     if online_api.matches(resource):
