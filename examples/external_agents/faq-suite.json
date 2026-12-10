@@ -13,6 +13,15 @@
         {"check_id": "source", "dimension": "result", "type": "equals", "required": true, "source": "output.source_id", "expected": "demo-library-1"},
         {"check_id": "reply-exists", "dimension": "result", "type": "exists", "required": true, "source": "output.message", "expected": true}
       ]
+    },
+    {
+      "case_id": "faq-helpdesk",
+      "title": "查校园 IT 服务台开放时间",
+      "input": {"topic": "helpdesk", "message": "请问工作日几点可以去校园 IT 服务台？"},
+      "checks": [
+        {"check_id": "source", "dimension": "result", "type": "equals", "required": true, "source": "output.source_id", "expected": "demo-helpdesk-1"},
+        {"check_id": "reply-exists", "dimension": "result", "type": "exists", "required": true, "source": "output.message", "expected": true}
+      ]
     }
   ]
 }

@@ -73,8 +73,12 @@ class ReferenceAgentTest(unittest.TestCase):
         self.assertTrue(trace["complete"])
         self.assertEqual(trace["run_id"], "run-example")
         self.assertEqual(trace["trial_id"], "trial-example")
-        self.assertEqual({s["type"] for s in trace["spans"]}, {"agent", "tool", "llm"})
-        self.assertEqual(len(trace["root_span_ids"]), 1)
+        spans = {span["type"]: span for span in trace["spans"]}
+        self.assertEqual(set(spans), {"agent", "skill", "tool", "llm"})
+        self.assertEqual(trace["root_span_ids"], [spans["agent"]["span_id"]])
+        self.assertEqual(spans["skill"]["parent_span_id"], spans["agent"]["span_id"])
+        for kind in ("tool", "llm"):
+            self.assertEqual(spans[kind]["parent_span_id"], spans["skill"]["span_id"])
         self.assertNotEqual((trace.get("metadata") or {}).get("traffic_source"), "online")
 
         self.call("when online?")

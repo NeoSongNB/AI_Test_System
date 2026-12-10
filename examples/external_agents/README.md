@@ -1,6 +1,6 @@
 # 可选模型驱动外部 Agent 接入路径
 
-本目录是独立于 Project B 执行服务的参考 Agent，而不是评测平台内置的评分或 Mock。它读取虚构校园 FAQ 的本地检索工具结果，由用户明确配置的模型生成回复，使用已存在的 Python Trace SDK 上报 agent/tool/llm 三层实际调用轨迹。缺模型时启动失败，模型调用失败时返回 HTTP 502；没有模拟答案兜底。
+本目录是独立于 Project B 执行服务的参考 Agent，而不是评测平台内置的评分或 Mock。它读取虚构校园 FAQ 的本地检索工具结果，由用户明确配置的模型生成回复，使用已存在的 Python Trace SDK 上报 Agent、Skill、Tool 和 LLM 的实际调用轨迹。缺模型时启动失败，模型调用失败时返回 HTTP 502；没有模拟答案兜底。
 
 **交付边界：** 下面的真实模型联调必须由操作者提供已授权且网络可达的模型服务。仓库不包含真实凭据、默认付费模型调用或预先构造的成功结果。示例本身不是对第三方开源 Agent 已验收的声明；也不代表真实生产流量验收。
 
@@ -51,9 +51,9 @@ python examples/external_agents/faq_agent.py --port 8788
 python examples/external_agents/faq_agent.py --port 8788 --print-config
 ```
 
-将实际 JSON 粘贴到工作台「Agent 管理 → 注册 Agent」，导入 [faq-suite.json](faq-suite.json)。在「开始评测」选择外部 Agent HTTP、该 Agent 与测试集版本、执行一次，保持额外的 Judge 关闭。该 Suite 只检查实际业务返回字段和检索来源，不证明语义质量或真实世界任务完成。
+将实际 JSON 粘贴到工作台「Agent 管理 → 注册 Agent」，导入 [faq-suite.json](faq-suite.json)。在「开始评测」选择外部 Agent HTTP、该 Agent 与测试集版本，执行包含图书馆及 IT 服务台的两道 Case，保持额外的 Judge 关闭。该 Suite 只检查实际业务返回字段和检索来源，不证明语义质量或真实世界任务完成。
 
-操作者确认允许真实模型调用后才点击开始。若服务可达，应观察：实际模型输出 → HTTP 结果映射 → Run/Trial 关联 → Trace 根/工具/模型 Span → 评测报告证据。若模型或 Collector 不可达，记录相应失败或未知，不应手动补造记录。
+操作者确认允许真实模型调用后才点击开始。若服务可达，应观察：实际模型输出 → HTTP 结果映射 → Run/Trial 关联 → Agent 根 Span、FAQ Skill 及其 Tool/LLM 子 Span → 评测报告证据。若模型或 Collector 不可达，记录相应失败或未知，不应手动补造记录。
 
 ### 4. 验证在线采集
 
@@ -65,7 +65,7 @@ curl -X POST http://127.0.0.1:8788/api/answer \
   -d '{"message":"请问图书馆周三几点开放？","topic":"library"}'
 ```
 
-直接调用被示例标记为 `metadata.traffic_source=online`；不要带 Run/Trial/Trace 调度关联头。在线监控应出现一条新的独立 Trace、模型/工具调用状态、时延和模型确实提供的 Token。缺少 Token 或成本数据时保持未知。真实业务任务完成率不能由 Trace 成功代替。
+直接调用被示例标记为 `metadata.traffic_source=online`；不要带 Run/Trial/Trace 调度关联头。在线监控应出现一条新的独立 Trace、Agent、模型、Skill 和 Tool 调用状态、时延和模型确实提供的 Token。缺少 Token 或成本数据时保持未知。真实业务任务完成率不能由 Trace 成功代替。
 
 要验证在线抽评，在 Case 中心发布与待采集输出匹配的评测集，并在「在线评测与监控」建立针对所注册 Agent、任务类型 `reference-faq` 的抽样策略，选择已发布声明式检查。若未开启根 I/O 采集，对依赖输出的判定可能为 unknown。该示例的离线及在线请求均是受控试验，不是实际生产用户流量。
 

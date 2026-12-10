@@ -162,14 +162,19 @@ def instrument(client, model):
             client.set_span_metadata({"token_usage": usage})
         return answer, usage
 
+    @client.trace("grounded_faq", "skill", metadata={"skill_name": "grounded_faq"})
+    def grounded_faq(message, topic):
+        document = retrieve(topic)
+        reply, usage = complete(message, document["text"])
+        return document["source_id"], reply, usage
+
     @client.trace("answer_faq", "agent")
     def run(message, topic):
         started = monotonic()
-        document = retrieve(topic)
-        reply, usage = complete(message, document["text"])
+        source_id, reply, usage = grounded_faq(message, topic)
         if usage:
             client.set_span_metadata({"token_usage": usage})
-        return {"status": "answered", "source_id": document["source_id"], "message": reply,
+        return {"status": "answered", "source_id": source_id, "message": reply,
                 "usage": {**usage, "elapsed_ms": int((monotonic() - started) * 1000)}}
 
     return run

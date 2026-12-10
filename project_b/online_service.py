@@ -269,7 +269,7 @@ class OnlineCenter(OnlineOperations):
             baseline = percentile(durations, .95) if len(durations) >= 20 else None
             for identity, rows, original in groups:
                 matching = [row for row in rows if policy_matches(row, policy)]
-                if not matching or not any(row["collection_status"] != "collecting" for row in matching):
+                if not matching or any(row["collection_status"] == "collecting" for row in rows):
                     continue
                 anomalies = [row for row in matching if row["status"] in {"error", "timeout", "cancelled"}
                              or row["collection_status"] == "partial"
