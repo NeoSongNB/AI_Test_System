@@ -513,7 +513,7 @@ async function openOnlineEvaluation(id) {
   const refs = row.trace_refs.map((ref) => refLink(ref)).join(" ");
   const commands = [
     ["重新评分", "rescore", !["pending", "running"].includes(row.status)],
-    ["提交人工复核", "review", !row.review_id],
+    ["提交人工复核", "review", row.status === "completed" && !row.review_id],
     ["加入 Case 候选池", "case-candidate", row.status === "completed" && !row.candidate_id],
     ["取消评测", "cancel", row.status === "pending"],
   ];
@@ -522,7 +522,9 @@ async function openOnlineEvaluation(id) {
     ["评测判定", onLabel(row.quality || row.status)], ["证据状态", onLabel(row.evidence_status)],
   ]) + `<div class="toolbar online-detail-bar">${refs}${commands.filter((item) => item[2]).map(([name, command]) =>
     onBtn(name, "evaluation-" + command, id, "button secondary")).join("")}
-  </div>${row.review_id ? '<p class="panel-note">已进入人工复核队列</p>' : ""}
+  ${row.review_id && row.review_status !== "unavailable" ? onBtn(
+    row.review_status === "reviewed" ? "查看人工复核" : "前往 Evaluator 复核", "evaluation-open-review", row.review_id, "button secondary") : ""}
+  </div>
   ${row.candidate_id ? '<p class="panel-note">已加入 Case 候选池</p>' : ""}
   ${row.error ? '<p class="notice error">' + e(row.error) + '</p>' : ""}
   ${onlineTable("Rubric 结果", ["检查项", "判定", "原因", "证据"], (row.rubric_results || []).map((item) =>
@@ -585,7 +587,11 @@ async function onlineClick(event) {
             e(row.enabled ? "已启用" : "已停用"), onBtn("编辑", "edit-policy", row.id)])));
     } else if (action.startsWith("edit-")) await configEditor(action.slice(5), id);
     else if (action === "evaluation") await openOnlineEvaluation(id);
-    else if (action.startsWith("evaluation-")) {
+    else if (action === "evaluation-open-review") {
+      onlineDialog.close();
+      navigate("evaluator");
+      await evaluatorActivate.openOnlineReview(id);
+    } else if (action.startsWith("evaluation-")) {
       await api("/online-evaluations/" + id + "/" + action.slice(11), {}, crypto.randomUUID());
       await openOnlineEvaluation(id);
       await onlineRefresh();
