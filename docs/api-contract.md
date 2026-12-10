@@ -73,7 +73,7 @@ judge_profile 为 off（默认）或 llm。只在存在适用语义检查且观�
 
 默认模型及协议为火山方舟 doubao-seed-2-1-lite-260915 和 Responses API，模型密钥从 PROJECT_B_JUDGE_API_KEY 读取，官方方舟端点也可使用本机 ARK_API_KEY。使用 PROJECT_B_JUDGE_API、PROJECT_B_JUDGE_BASE_URL 和 PROJECT_B_JUDGE_MODEL 可显式配置其他兼容裁判端点。请求以非流式发送，关闭方舟响应存储，根据 Judge 检查发送文本和声明的图片证据。兼容协议值为 responses 和 chat_completions。
 
-运行和重评分返回 HTTP 202 及 run_id、status_url。状态为 queued、running、completed 或 failed。为兼容已有客户端，total_cases 与 finished_cases 统计执行次数。报告中的 summary.total_cases 统计不同 Case，summary.total_attempts 统计执行次数。
+运行和重评分返回 HTTP 202 及 run_id、status_url。状态为 queued、running、completed 或 failed。新运行允许排队；持久化队列最多等待 64 个 Run，队列已满才返回 409 RUN_BUSY（请求尚未接单，可使用原幂等键重试）。未领取的新 Job 可在重启后继续调度；已领取且未结束的运行保守标记 INTERRUPTED，不自动重复执行。为兼容已有客户端，total_cases 与 finished_cases 统计执行次数。报告中的 summary.total_cases 统计不同 Case，summary.total_attempts 统计执行次数。
 
 scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rubric 或 guard_for，也可填写可选 explainability 描述。未显式填写描述时仅继承有效评分规则未变化的检查描述。重评分新建独立运行，原始执行记录和原评测结果均可按原 Run ID 查询。标准执行比较与共享记录的评分比较分别使用 scope=execution 和 scope=scoring。新解释接口及新报告可选字段不替换原接口契约。元数据验证错误沿用 422 INVALID_REQUEST，可通过 error.details.violations 获取 Case 及字段路径。
 

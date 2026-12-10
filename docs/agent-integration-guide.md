@@ -90,3 +90,9 @@ Bearer 认证使用 `{"type":"bearer_env","secret_ref":"PROJECT_B_AGENT_SECRET_S
 将上报地址设为评测工作台的 `POST /api/v1/traces`。平台侧以 `PROJECT_B_TRACE_KEY_REFS` 指定 Agent ID 到专用密钥环境变量名的映射。SDK 使用与工作台注册时一致的 `agent_id`。在 Agent 业务入口调用 `client.trace_context_from_headers(request.headers)`。异步任务应在提交阶段保存原始关联头，并在 worker 的埋点入口绑定头部作用域。
 
 工作台在一次 Trial 中为不同调用轮次生成独立的 Trace ID。保留业务响应里的结果及已有证据映射；SDK 后台上报独立于业务响应。接受联调后，可在 Trace 中心筛选 Agent 与 Trial，并在报告中定位 Rubric 使用的快照和 Span。 [配置与本地示例](../sdk/python/README.md#连接正式工作台)
+
+## 让编程 Agent 自动协助接入（Skill）
+
+将仓库中的 [project-b-agent-integration](../skills/project-b-agent-integration/SKILL.md) Skill 放入目标 Agent 项目的编程助手技能目录（按该助手支持的 Skill 安装方式），让其遵循已有业务入口、HTTP 注册、Python SDK 埋点、线上/线下来源区分及证据验证流程。编程助手可以根据真实代码生成不含密钥的注册配置，但实际地址、模型与数据授权仍由用户确认。
+
+如果暂时没有可用的业务 Agent，可使用 [模型驱动只读 FAQ 参考 Agent](../examples/external_agents/README.md)。它依赖用户提供已部署、已授权的 Chat Completions 端点，不使用预置模拟回复；本地自动化只验证协议和 SDK，不代表真实模型或生产 Agent 已联调。

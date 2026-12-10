@@ -93,6 +93,8 @@ python examples/mock_agents/configure.py --port 8787 --adapter async_http
 
 [SDK 安装与接入](sdk/python/README.md) · [给编程 AI 的接入说明](sdk/python/docs/ai-integration.md) · [Trace 上报协议](sdk/python/docs/protocol-v1.md) · [SDK 测试报告](sdk/python/TEST_REPORT.md)
 
+[Agent 接入 Skill](skills/project-b-agent-integration/SKILL.md) · [用户自备模型的外部 Agent 参考实现与联调步骤](examples/external_agents/README.md)（实际模型运行需单独授权，不等同真实 Agent 已验收）。
+
 ## Trace 中心
 
 启动工作台后打开「Trace 中心」，可按 Agent、Run、Trial、来源和完整性筛选记录，浏览调用树与时间线，导入或导出脱敏 JSON。评测报告可定位到固定快照的 Span。 [设计规格](docs/trace-center-spec.md) · [配置和端到端演示](docs/trace-center-verification.md)

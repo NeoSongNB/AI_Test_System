@@ -34,12 +34,23 @@ def published_suite(backend, identity, version):
 
 
 def evaluator(backend, payload):
-    fields(payload, ("suite_id", "suite_version", "case_id"))
+    fields(payload, ("suite_id", "suite_version", "case_id"), ("evaluator_version_id",))
     suite = published_suite(backend, payload["suite_id"], payload["suite_version"])
     case = next((case for case in suite["cases"] if case["case_id"] == payload["case_id"] and case["enabled"]), None)
-    if not case or not case["checks"] or any(not isinstance(check, dict) for check in case["checks"]):
-        raise invalid("请选择包含声明式检查的已启用 Case 版本。")
-    snapshot = {"case_id": case["case_id"], "case_version": case["case_version"], "checks": case["checks"]}
+    if case is None:
+        raise invalid("请选择已启用的 Case 版本。")
+    checks = case["checks"]
+    if payload.get("evaluator_version_id"):
+        from .evaluator_center import EvaluatorCenter
+        center = EvaluatorCenter(backend)
+        selected = center.version(payload["evaluator_version_id"], published=True)
+        checks = [{**row["check"], "required": row["category"] != "diagnostic"}
+                  for row in center.matching(selected, case["case_id"])]
+    if not checks or any(not isinstance(check, dict) for check in checks):
+        raise invalid("请选择包含声明式检查的已启用 Case 或 Evaluator 版本。")
+    snapshot = {"case_id": case["case_id"], "case_version": case["case_version"], "checks": checks}
+    if payload.get("evaluator_version_id"):
+        snapshot["evaluator_version_id"] = payload["evaluator_version_id"]
     return {**payload, **snapshot, "version": EVALUATOR_VERSION + ":" + fingerprint(snapshot),
             "engine_version": EVALUATOR_VERSION}
 

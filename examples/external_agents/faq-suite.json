@@ -1,0 +1,18 @@
+{
+  "suite_id": "reference-faq",
+  "suite_version": "1",
+  "title": "只读模型 FAQ Agent 接入验收",
+  "domain": "reference-faq",
+  "description": "虚构校园资料的接入检查，只验证返回与来源，不将字段断言当作语义正确性证明。",
+  "cases": [
+    {
+      "case_id": "faq-library",
+      "title": "查图书馆周三开放时间",
+      "input": {"topic": "library", "message": "请问图书馆周三几点开放？"},
+      "checks": [
+        {"check_id": "source", "dimension": "result", "type": "equals", "required": true, "source": "output.source_id", "expected": "demo-library-1"},
+        {"check_id": "reply-exists", "dimension": "result", "type": "exists", "required": true, "source": "output.message", "expected": true}
+      ]
+    }
+  ]
+}

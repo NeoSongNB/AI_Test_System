@@ -353,7 +353,9 @@ async function configEditor(kind, id) {
       ])]);
   }
   if (kind === "policy") {
-    configs += oselect("评测规则来源", "case_id", [["", "请先选择测试集版本"]], "online-case") +
+    const versions = await publishedEvaluatorVersions();
+    configs += oselect("独立评测标准（可选）", "evaluator_version_id", [["", "使用所选 Case 内标准"], ...versions.map(row => [row.version_id, row.title + " / v" + row.version])]) +
+      oselect("评测规则来源", "case_id", [["", "请先选择测试集版本"]], "online-case") +
       oselect("抽样方式", "mode", ["random", "condition", "anomaly", "all"].map((value) => [value, onLabel(value)])) +
       ofield("抽样比例（0–1）", "ratio", current.ratio, "number", 'step="any" min="0.00001" max="1" placeholder="随机默认 0.05"') +
       ofield("每小时上限", "hourly_limit", current.hourly_limit ?? 25, "number", 'min="1" max="250" required') +
@@ -404,6 +406,7 @@ async function configEditor(kind, id) {
   const form = $("online-config");
   for (const field of form.querySelectorAll("select")) {
     const value = field.name === "suite" ? evaluator.suite_id && evaluator.suite_id + "@" + evaluator.suite_version :
+      field.name === "evaluator_version_id" ? evaluator.evaluator_version_id :
       field.name === "filter_status" ? condition.status : current[field.name];
     if (value) field.value = value;
   }
@@ -430,7 +433,7 @@ async function configEditor(kind, id) {
     const payload = {};
     const filters = {};
     for (const field of form.elements) {
-      if (!field.name || ["suite", "case_id"].includes(field.name)) continue;
+      if (!field.name || ["suite", "case_id", "evaluator_version_id"].includes(field.name)) continue;
       const value = field.type === "checkbox" ? field.checked : field.type === "number" ? field.valueAsNumber : field.value.trim();
       if (value === "" || Number.isNaN(value)) continue;
       if (field.name === "filter_versions") filters.versions = value.split(",").map((part) => part.trim()).filter(Boolean);
@@ -441,7 +444,10 @@ async function configEditor(kind, id) {
     if (kind !== "rule") {
       if (!form.elements.suite.value) return onlineError(new Error("请选择已发布测试集版本。"));
       const [suite_id, suite_version] = form.elements.suite.value.split("@");
-      if (kind === "policy") payload.evaluator = { suite_id, suite_version, case_id: form.elements.case_id.value };
+      if (kind === "policy") {
+        payload.evaluator = { suite_id, suite_version, case_id: form.elements.case_id.value };
+        if (form.elements.evaluator_version_id.value) payload.evaluator.evaluator_version_id = form.elements.evaluator_version_id.value;
+      }
       else Object.assign(payload, { suite_id, suite_version });
     }
     if (id) payload.revision = current.revision;

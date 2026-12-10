@@ -7,20 +7,9 @@ from html import escape
 from urllib.parse import urlencode
 
 from .checks import DIMENSIONS, STATUSES, combine
+from .report_metrics import rates, distribution, task_metrics
 from .explainability import (DIMENSION_INFO, METHOD_LABELS, STATUS_LABELS, context_for,
                              historical_context, project_attempt)
-
-
-def rates(counts):
-    decided = counts["pass"] + counts["fail"]
-    relevant = decided + counts["unknown"]
-    return {"pass_rate": counts["pass"] / decided if decided else None,
-            "decidable_coverage": decided / relevant if relevant else None}
-
-
-def distribution(values):
-    counts = Counter(values)
-    return {status: counts[status] for status in STATUSES}
 
 
 def metric_summary(values):
@@ -79,6 +68,7 @@ def build_report(status, rows, suite=None):
                   "currency": (status.get("judge_config") or {}).get("currency")},
         "unobservable_attempts": observations,
         "repeats": repeat_summary(case_rows, status.get("data_kind")),
+        "task_metrics": task_metrics(status, rows),
         "failed_checks": [{"case_id": row["case_id"], "repeat_index": row["repeat_index"], "check_id": check["check_id"],
                            "reason": check["reason"]} for row in rows for check in row["checks"] if check["status"] == "fail"],
     }
@@ -87,6 +77,8 @@ def build_report(status, rows, suite=None):
         summary["http_elapsed_ms"] = metric_summary([row["execution"].get("http_elapsed_ms") for row in rows])
     result = {**status, "summary": summary, "cases": rows}
     if suite is not None:
+        if suite.get("evaluator_snapshot"):
+            result["evaluator_snapshot"] = suite["evaluator_snapshot"]
         result.update(explanation_version="1", case_contexts={case["case_id"]: context_for(case)
                       for case in suite["cases"] if case["enabled"]})
     return result
@@ -142,6 +134,20 @@ def render_report(report):
                  f"Case 通过率 {percent(summary['case_pass_rate'])} · "
                  f"检查项通过率 {percent(summary['check_pass_rate'])} · "
                  f"检查项可判定覆盖率 {percent(summary['decidable_coverage'])}</p>")
+    if metrics := summary.get("task_metrics"):
+        completion = metrics["task_completion"]
+        parts.append(f"<h2>任务结果与重复成功率</h2><p>任务目标通过率 {percent(completion['pass_rate'])}"
+                     f" · 可判定覆盖率 {percent(completion['decidable_coverage'])}"
+                     f" · 纳入 {metrics['observed_attempts']} 次，排除 {metrics['excluded_attempts']} 次。</p>"
+                     f"<p>{escape(metrics['note'])}</p>"
+                     "<table><thead><tr><th>k</th><th>完整组/总组</th><th>Pass@k</th>"
+                     "<th>Pass@k 覆盖率</th><th>Pass^k</th><th>Pass^k 覆盖率</th></tr></thead><tbody>")
+        for row in metrics["repeated_success"]:
+            any_result, all_result = row["pass_at_k"], row["pass_power_k"]
+            parts.append(f"<tr><td>{row['k']}</td><td>{row['complete_groups']}/{row['cases']}</td>"
+                         f"<td>{percent(any_result['pass_rate'])}</td><td>{percent(any_result['decidable_coverage'])}</td>"
+                         f"<td>{percent(all_result['pass_rate'])}</td><td>{percent(all_result['decidable_coverage'])}</td></tr>")
+        parts.append("</tbody></table>")
     parts.append("<h2>七维结果</h2><table><thead><tr><th>维度</th><th>失败</th><th>缺证据</th><th>通过</th>"
                  "<th>不适用</th></tr></thead><tbody>")
     for dimension, counts in summary["dimensions"].items():

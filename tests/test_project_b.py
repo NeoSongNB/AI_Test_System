@@ -243,7 +243,7 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(self.post(path, runs[0][1], "release", expected=200), first)
         self.assertEqual(self.active()["id"], first["active_id"])
 
-    def test_pending_work_holds_slot_and_busy_keys_can_retry(self):
+    def test_pending_work_queues_and_full_queue_busy_keys_can_retry(self):
         begin, release = threading.Event(), threading.Event()
         payload = self.submission()
         real_evaluate = service.evaluate
@@ -254,19 +254,30 @@ class ProjectBTests(unittest.TestCase):
                 raise TimeoutError("test did not free execution slot")
             return real_evaluate(case, record, judgments)
 
-        with patch.object(service, "evaluate", side_effect=paused):
+        with patch.object(service, "evaluate", side_effect=paused), patch.object(service, "MAX_PENDING", 1):
             first = self.post("/runs", payload, "first")
             try:
                 self.assertTrue(begin.wait(2))
-                busy = self.post("/runs", payload, "second", expected=409)
+                second = self.post("/runs", payload, "second")
+                for _ in range(100):
+                    if self.get(f"/runs/{second['run_id']}")["status"] == "running":
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail("second dispatch slot did not claim Run")
+                third = self.post("/runs", payload, "third")
+                self.assertEqual(self.get(f"/runs/{third['run_id']}")["status"], "queued")
+                busy = self.post("/runs", payload, "fourth", expected=409)
                 self.assertEqual(busy["error"]["code"], "RUN_BUSY")
                 self.assertEqual(self.post("/runs", payload, "first"), first)
+                self.assertEqual(self.post("/runs", payload, "third"), third)
                 self.get(f"/runs/{first['run_id']}/report", expected=409)
                 self.get(f"/runs/{first['run_id']}/cases/target", expected=409)
             finally:
                 release.set()
-            self.wait(first["run_id"])
-        self.wait(self.post("/runs", payload, "second")["run_id"])
+            for job in (first, second, third):
+                self.wait(job["run_id"])
+        self.wait(self.post("/runs", payload, "fourth")["run_id"])
 
     def test_restart_marks_interruption_without_losing_partial_evidence(self):
         payload = self.submission()

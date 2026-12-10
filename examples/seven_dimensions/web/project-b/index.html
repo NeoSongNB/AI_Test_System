@@ -7,10 +7,15 @@
   <title>项目 B · Agent 评测台</title>
   <link rel="stylesheet" href="/project-b/styles.css">
   <link rel="stylesheet" href="/project-b/online.css">
+  <link rel="stylesheet" href="/project-b/evaluator-center.css">
+  <link rel="stylesheet" href="/project-b/iteration.css">
   <script src="/project-b/app.js" defer></script>
   <script src="/project-b/case-center.js" defer></script>
   <script src="/project-b/trace.js" defer></script>
   <script src="/project-b/online.js" defer></script>
+  <script src="/project-b/evaluator-center.js" defer></script>
+  <script src="/project-b/attribution.js" defer></script>
+  <script src="/project-b/iteration.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到工作区</a>
@@ -27,8 +32,11 @@
         <a href="#catalog" data-view="catalog"><span aria-hidden="true">▤</span>Case 中心</a>
         <a href="#history" data-view="history"><span aria-hidden="true">◷</span>运行历史</a>
         <a href="#trace" data-view="trace"><span aria-hidden="true">⌁</span>Trace 中心</a>
+        <a href="#evaluator" data-view="evaluator"><span aria-hidden="true">✓</span>Evaluator 中心</a>
         <a href="#versions" data-view="versions"><span aria-hidden="true">≡</span>规则版本</a>
         <a href="#online" data-view="online"><span aria-hidden="true">◴</span>在线评测与监控</a>
+        <a href="#attribution" data-view="attribution"><span aria-hidden="true">◎</span>报告与归因</a>
+        <a href="#iteration" data-view="iteration"><span aria-hidden="true">↻</span>迭代中心</a>
       </nav>
     </aside>
 
@@ -331,6 +339,9 @@
             </div>
           </div>
         </section>
+        <section id="view-evaluator" aria-labelledby="page-title" hidden><div id="evaluator-center-root"></div></section>
+        <section id="view-attribution" aria-labelledby="page-title" hidden><div id="attribution-center-root"></div></section>
+        <section id="view-iteration" aria-labelledby="page-title" hidden><div id="iteration-center-root"></div></section>
       </main>
     </div>
   </div>
@@ -401,6 +412,7 @@
           <label class="stack">测试集<select id="run-suite-id"></select></label>
           <label class="stack">测试集版本<select id="run-suite-version"></select></label>
         </div>
+        <label class="stack">评测标准<select id="run-evaluator-version"><option value="">使用评测集内的标准</option></select></label>
         <label class="stack">每道用例执行次数<input id="run-repeat" type="number" min="1" max="10" value="1" required></label>
         <div id="run-suite-preview" class="source-box" aria-live="polite"></div>
         <div id="run-file-fields">

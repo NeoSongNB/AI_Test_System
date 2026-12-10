@@ -31,6 +31,11 @@ from .trace_protocol import MAX_REQUEST_BYTES, collector_error, invalid_upload
 LOGGER = logging.getLogger(__name__)
 WEB_ROOT = ROOT / "examples" / "seven_dimensions" / "web" / "project-b"
 ASSETS = {
+    "/project-b/iteration.js": ("iteration.js", "text/javascript"),
+    "/project-b/iteration.css": ("iteration.css", "text/css"),
+    "/project-b/evaluator-center.js": ("evaluator-center.js", "text/javascript"),
+    "/project-b/evaluator-center.css": ("evaluator-center.css", "text/css"),
+    "/project-b/attribution.js": ("attribution.js", "text/javascript"),
     "/project-b/app.js": ("app.js", "text/javascript"),
     "/project-b/case-center.js": ("case-center.js", "text/javascript"),
     "/project-b/trace.js": ("trace.js", "text/javascript"),

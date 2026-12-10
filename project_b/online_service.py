@@ -234,7 +234,7 @@ class OnlineCenter(OnlineOperations):
                     raise conflict("ONLINE_REVISION_CHANGED", "配置已更新，请刷新后再编辑。")
                 base = {k: v for k, v in current.items() if k not in {"id", "revision", "updated_at", "evaluator_version"}}
                 if kind == "policy":
-                    base["evaluator"] = {k: base["evaluator"][k] for k in ("suite_id", "suite_version", "case_id")}
+                    base["evaluator"] = {k: base["evaluator"][k] for k in ("suite_id", "suite_version", "case_id", "evaluator_version_id") if k in base["evaluator"]}
                 proposed = {**base, **proposed}
             elif len(self.store.configs(db, kind)) >= 100:
                 raise conflict("ONLINE_CONFIG_LIMIT", "当前配置数量已达上限。")

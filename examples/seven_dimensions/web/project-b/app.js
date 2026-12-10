@@ -13,6 +13,9 @@ const labels = {
   records: "执行记录", fixture: "Fixture", rescore: "重新评分", live: "在线", offline: "离线", mock: "模拟",
 };
 const views = {
+  evaluator: ["Evaluator 中心", "管理评测标准、人工评测与校准。"],
+  attribution: ["报告与归因", "查看失败证据、确认根因并回流 Case。"],
+  iteration: ["迭代中心", "通过固定条件回归，审核 Agent 或评测体系的改进。"],
   online: ["在线评测与监控", ""],
   workbench: ["Agent 评测工作台", "选择测试集，执行 Agent 或导入记录，查看七维结果。"],
   agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
@@ -171,13 +174,16 @@ function renderNavigation() {
   if (typeof onlineActivate === "function") onlineActivate(state.view === "online");
   $("intro-actions").hidden = state.view !== "workbench";
   $("import-open").hidden = state.view !== "workbench";
-  $("suite-picker").hidden = ["trace", "online"].includes(state.view);
+  $("suite-picker").hidden = ["trace", "online", "evaluator", "attribution", "iteration"].includes(state.view);
   for (const link of document.querySelectorAll("[data-view]")) {
     const selected = link.dataset.view === state.view;
     if (selected) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
     $(`view-${link.dataset.view}`).hidden = !selected;
   }
+  if (typeof evaluatorActivate === "function") evaluatorActivate(state.view === "evaluator");
+  if (typeof attributionActivate === "function") attributionActivate(state.view === "attribution");
+  if (typeof iterationActivate === "function") iterationActivate(state.view === "iteration");
   window.dispatchEvent(new Event("project-b-route"));
 }
 
@@ -308,7 +314,7 @@ function renderResults() {
   const { report, run, cases, detail } = state;
   $("results-meta").textContent = run
     ? [label(run.mode), run.agent && `${run.agent.name} v${run.agent.config_version} (${label(run.agent.adapter_type)})`,
-        run.rule_version_id, short(run.run_id)].filter(Boolean).join(" · ")
+        run.evaluator_version_id ? "Evaluator " + short(run.evaluator_version_id) : run.rule_version_id, short(run.run_id)].filter(Boolean).join(" · ")
     : state.suite ? `${state.suite.title} · ${state.suite.case_count} 道用例` : "暂无套题";
   $("report-tools").hidden = !report;
   if (report) {
@@ -1498,6 +1504,11 @@ function showRunPreview(preview) {
   $("run-suite-preview").innerHTML = `<strong>${cases.length} 道启用 Case · ${cases.length * Number($("run-repeat").value || 1)} 次执行</strong><p>已声明适用维度：${e([...declared].map(key=>dimensions[key] || key).join("、") || "无")}</p><p class="subtle">维度已声明不代表一定存在证据。</p>`;
 }
 
+async function publishedEvaluatorVersions() {
+  const data = await api("/evaluator-center/versions?status=published");
+  return data.items.filter(row => row.status === "published");
+}
+
 async function loadRunOptions(preferred = $("run-agent-version").value) {
   const form = state.runForm;
   const request = form.optionsRequest = Symbol();
@@ -1508,13 +1519,18 @@ async function loadRunOptions(preferred = $("run-agent-version").value) {
   $("run-submit").disabled = true;
   $("run-error").hidden = true;
   try {
-    const [agent, preview] = await Promise.all([
+    const [agent, preview, evaluators] = await Promise.all([
       agentId ? agentDetail(agentId) : null,
       selected?.suite_id && selected.suite_version
         ? api(`/suites/${escId(selected.suite_id)}/versions/${escId(selected.suite_version)}/preview`) : null,
+      publishedEvaluatorVersions(),
     ]);
     if (!isCurrent()) return;
     renderAgentVersions(agent, $("run-agent-version").value || preferred);
+    const evaluatorSelect = $("run-evaluator-version");
+    const existingEvaluator = evaluatorSelect.value;
+    evaluatorSelect.innerHTML = '<option value="">使用评测集内的标准</option>' + evaluators.map(row => `<option value="${e(row.version_id)}">${e(row.title)} / v${e(row.version)}</option>`).join("");
+    if (evaluators.some(row => row.version_id === existingEvaluator)) evaluatorSelect.value = existingEvaluator;
     form.preview = preview;
     showRunPreview(preview);
   } catch (error) {
@@ -1625,6 +1641,7 @@ $("run-form").addEventListener("submit", (event) => {
       Object.assign(payload, { suite_id: suite.suite_id, suite_version: suite.suite_version,
         mode, repeat_count: Number($("run-repeat").value), [field]: rows });
     }
+    if (!context.report && $("run-evaluator-version").value) payload.evaluator_version_id = $("run-evaluator-version").value;
     const digest = JSON.stringify(payload);
     if (context.digest !== digest) {
       context.digest = digest;

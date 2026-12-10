@@ -116,7 +116,11 @@ def recover_runs(root):
         if not is_run_id(directory.name) or not status_path.is_file():
             continue
         status = read_json(status_path)
-        if status["status"] in {"queued", "running"}:
+        # New durable jobs not claimed yet have no possible external side
+        # effects and may safely be picked up by the dispatcher after restart.
+        queued_job = (status["status"] == "queued" and status.get("started_at") is None
+                      and (directory / "job.json").is_file())
+        if status["status"] in {"queued", "running"} and not queued_job:
             if "current_external_task_id" in status:
                 status["current_external_task_id"] = None
             status.update(
@@ -133,7 +137,7 @@ def recover_runs(root):
     return receipts
 
 
-def create_run(root, run_id, request, records, status, *, suite, raw):
+def create_run(root, run_id, request, records, status, *, suite, raw, job=None):
     target = root / run_id
     with TemporaryDirectory(dir=root, prefix=".new-run-") as staging:
         directory = Path(staging) / run_id
@@ -143,6 +147,8 @@ def create_run(root, run_id, request, records, status, *, suite, raw):
         write_json(directory / "records.json", records)
         write_json(directory / "source-records.json", raw)
         write_json(directory / "suite.json", suite)
+        if job is not None:
+            write_json(directory / "job.json", job)
         write_json(directory / "status.json", status)
         directory.rename(target)
     return target

@@ -15,6 +15,7 @@ from .data import identifier, normalize_suite, suite_metadata, text
 from .explainability import context_for, historical_context, inherit_metadata, preview_suite, project_attempt, resolve
 from .records import prepare_records
 from .judge import Judge
+from .jobs import MAX_PENDING, RunQueue, StageWorkers
 from .regression import compare, compare_runs
 from .reports import build_report, render_report
 from .runner import MODE as EXTERNAL_MODE, execute_case, execution_plan
@@ -48,15 +49,20 @@ class Backend:
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
         self.directory_lock = lock_directory(root)
-        self.slot = execution_slot
+        # Keep the constructor argument for compatibility with existing callers.
+        # The durable scheduler now controls bounded in-flight Runs.
         self.lock = threading.RLock()
-        self.current_run = None
-        self.worker = None
+        self.condition = threading.Condition(self.lock)
         self.closed = False
+        self.contexts = {}
+        self.workers = None
         try:
             self.initialize(root, traces)
+            self.jobs = RunQueue(self.runs)
+            self.workers = StageWorkers()
+            self.workers.start(self.dispatch)
         except Exception:
-            self.directory_lock.close()
+            self.close()
             raise
 
     def initialize(self, root, traces):
@@ -110,12 +116,57 @@ class Backend:
             return self.catalog.save_case(payload, identity, self.run_statuses() if identity else ())
 
     def close(self):
-        with self.lock:
+        with self.condition:
+            if self.closed:
+                return
             self.closed = True
-            worker = self.worker
-        if worker is not None:
-            worker.join()
-        self.directory_lock.close()
+            self.condition.notify_all()
+        try:
+            if self.workers is not None:
+                self.workers.close()
+        finally:
+            self.contexts.clear()
+            self.directory_lock.close()
+
+    def dispatch(self):
+        while True:
+            with self.condition:
+                while not self.closed:
+                    claimed = self.jobs.claim()
+                    if claimed is not None:
+                        break
+                    self.condition.wait()
+                else:
+                    return
+                directory, status = claimed
+                context = self.contexts.pop(status["run_id"], None)
+            try:
+                if context is None:
+                    context = self.restore_job(directory, status)
+                self.work(directory, status, *context)
+            except Exception as error:
+                LOGGER.error("Could not run durable job %s: %s", status["run_id"], type(error).__name__)
+                with self.lock:
+                    self.fail_run(directory / "status.json", status, "JOB_CONTEXT_UNAVAILABLE")
+
+    def restore_job(self, directory, status):
+        """Only called for a never-claimed job restored from disk."""
+        job = read_json(directory / "job.json")
+        if job.get("version") != 1:
+            raise ValueError("Unsupported job format")
+        suite = read_json(directory / "suite.json")
+        parameters = read_json(directory / "request.json")["parameters"]
+        judge = self.configure_judge(suite, parameters)
+        if (judge.snapshot() if judge else None) != status["judge_config"]:
+            raise ValueError("Judge configuration has changed")
+        agent = None
+        if status["mode"] == EXTERNAL_MODE:
+            config = self.agents.config(parameters["agent_id"], parameters["agent_config_version"])
+            if agent_snapshot(config) != status["agent"]:
+                raise ValueError("Agent configuration has changed")
+            agent = (config, credential(config["auth"]))
+        records = job["execution_plan"] if agent else read_json(directory / "records.json")
+        return suite, records, judge, agent
 
     def ensure_open(self):
         if self.closed:
@@ -189,11 +240,17 @@ class Backend:
             self.ensure_open()
             return self.agents.save(payload, identity, key, fingerprint([identity, payload]))
 
+    def selected_evaluator(self, suite, payload):
+        if "evaluator_version_id" not in payload:
+            return suite
+        from .evaluator_center import apply_to_suite
+        return apply_to_suite(self, suite, payload["evaluator_version_id"])[0]
+
     def start_external(self, payload, key, digest, traffic_source=None):
         fields(payload, ("mode", "agent_id", "agent_config_version", "suite_id", "suite_version"),
-               ("repeat_count", "judge_profile", "judge_model"))
+               ("repeat_count", "judge_profile", "judge_model", "evaluator_version_id"))
         config = self.agents.config(payload["agent_id"], payload["agent_config_version"])
-        suite = self.suite(payload["suite_id"], payload["suite_version"])
+        suite = self.selected_evaluator(self.suite(payload["suite_id"], payload["suite_version"]), payload)
         repeat = payload.get("repeat_count", 1)
         plan = execution_plan(suite, config, repeat)
         secret = credential(config["auth"])
@@ -220,14 +277,16 @@ class Backend:
                 return self.start_external(payload, key, digest, traffic_source)
 
             fields(payload, ("suite_id", "suite_version"),
-                   ("mode", "rule_version_id", "records", "fixtures", "repeat_count", "judge_profile", "judge_model"))
+                   ("mode", "rule_version_id", "records", "fixtures", "repeat_count", "judge_profile", "judge_model", "evaluator_version_id"))
             mode = payload.get("mode", RECORD_MODE)
             if mode not in (RECORD_MODE, "fixture"):
                 raise invalid("新建运行的 mode 须为 records、fixture 或 external_http。")
             source_key = "fixtures" if mode == "fixture" else "records"
             if source_key not in payload or ("records" in payload and "fixtures" in payload):
                 raise invalid("执行数据字段须与 mode 对应。")
-            suite = self.suite(payload["suite_id"], payload["suite_version"])
+            if payload.get("rule_version_id") is not None and "evaluator_version_id" in payload:
+                raise invalid("不能同时选择旧规则版本和独立 Evaluator 版本。")
+            suite = self.selected_evaluator(self.suite(payload["suite_id"], payload["suite_version"]), payload)
             version = None
             if payload.get("rule_version_id") is not None:
                 version = self.rule_version(payload["rule_version_id"], suite["workflow"])
@@ -283,6 +342,8 @@ class Backend:
             "finished_cases": 0, "total_cases": len(records), "current_case_id": None, "current_repeat_index": None,
             "created_at": now(), "started_at": None, "finished_at": None, "error": None, "report_url": None,
         }
+        if selected := suite.get("evaluator_snapshot"):
+            status.update(evaluator_version_id=selected["version_id"], evaluator_snapshot_hash=selected["snapshot_hash"])
         if agent:
             status.update(agent=agent_snapshot(agent[0]), total_suite_cases=len(case_versions),
                           current_external_task_id=None)
@@ -292,23 +353,15 @@ class Backend:
                    "parameters": {field: payload[field] for field in payload if field not in ("records", "fixtures")}}
         progress(status)
         event(status, "progress.updated")
-        if not self.slot.acquire(blocking=False):
-            raise conflict("RUN_BUSY", "已有评测正在执行。", {"active_run_id": self.current_run})
-        try:
-            directory = create_run(self.runs, run_id, request, [] if agent else records, status, suite=suite, raw=raw)
-        except Exception:
-            self.slot.release()
-            raise
+        if len(self.jobs.pending()) >= MAX_PENDING:
+            raise conflict("RUN_BUSY", "评测队列已满，请稍后重试。", {"pending_limit": MAX_PENDING})
+        create_run(self.runs, run_id, request, [] if agent else records, status, suite=suite, raw=raw,
+                   job={"version": 1, "execution_plan": records if agent else None})
         self.receipts[key] = receipt
-        self.current_run = run_id
-        try:
-            worker = threading.Thread(target=self.work, args=(directory, status, suite, records, judge, agent), daemon=True)
-            worker.start()
-            self.worker = worker
-        except RuntimeError:
-            self.current_run = None
-            self.slot.release()
-            self.fail_run(directory / "status.json", status, "WORKER_START_FAILED")
+        # Live configuration remains only in memory. On restart the frozen
+        # reference is reloaded and checked; no credential is persisted.
+        self.contexts[run_id] = (suite, records, judge, agent)
+        self.condition.notify_all()
         return receipt["status"], receipt["body"]
 
     def rescore(self, run_id, payload, key):
@@ -317,7 +370,7 @@ class Backend:
             self.ensure_open()
             if key in self.receipts:
                 return replay(self.receipts[key], digest)
-            fields(payload, (), ("judge_profile", "judge_model", "scoring", "trace_snapshots"))
+            fields(payload, (), ("judge_profile", "judge_model", "scoring", "trace_snapshots", "evaluator_version_id"))
             source = self.run_status(run_id)
             if source["status"] != "completed":
                 raise conflict("RUN_NOT_COMPLETED", "只能对已完成运行进行重新评分。")
@@ -345,6 +398,8 @@ class Backend:
                 index = trials[trial_id]
                 records[index] = bind_snapshot(records[index], snapshot)
             scoring = payload.get("scoring", {})
+            if "evaluator_version_id" in payload and scoring:
+                raise invalid("请选择发布的 Evaluator 或手工修改评分标准，不能同时使用。")
             if not isinstance(scoring, dict):
                 raise invalid("scoring 须为以 case_id 为键的对象。")
             definition = suite_definition(suite)
@@ -367,6 +422,11 @@ class Backend:
             if "scoring_snapshot" in suite:
                 normalized["scoring_snapshot"] = {**suite["scoring_snapshot"],
                                                   "cases": [standards(case) for case in normalized["cases"]]}
+            if scoring and "scoring_snapshot" in normalized:
+                normalized["scoring_snapshot"].pop("evaluator", None)
+            elif suite.get("evaluator_snapshot"):
+                normalized["evaluator_snapshot"] = suite["evaluator_snapshot"]
+            normalized = self.selected_evaluator(normalized, payload)
             judge = self.configure_judge(normalized, payload)
             return self.begin(payload, key, digest, normalized, records, raw, judge, "rescore", repeat,
                               source.get("rule_version_id"), source=source)
@@ -384,10 +444,6 @@ class Backend:
     def work(self, directory, status, suite, records, judge, agent):
         path = directory / "status.json"
         try:
-            status.update(status="running", started_at=now())
-            event(status, "run.started")
-            with self.lock:
-                write_json(path, status)
             rows, collected_records, external_tasks = [], [], []
             if agent:
                 (directory / "executions").mkdir()
@@ -417,7 +473,8 @@ class Backend:
                             status["current_external_task_id"] = identity
                             write_json(path, status)
 
-                    record = execute_case(record, case, suite, config, secret, submitted, capture)
+                    record = self.workers.execution.submit(
+                        execute_case, record, case, suite, config, secret, submitted, capture).result()
                     record["traffic_source"] = status.get("traffic_source", "offline")
                     with self.lock:
                         write_json(directory / "executions" / filename, record)
@@ -428,25 +485,8 @@ class Backend:
                 event(status, "evaluation.started", **trial)
                 with self.lock:
                     write_json(path, status)
-                view = dict(record)
-                try:
-                    callback = (lambda spec: judge.evaluate(case, view, spec)) if judge else {}
-                    result = evaluate(case, view, callback)
-                except Exception:
-                    LOGGER.error("Case evaluation failed for run %s and case %s", status["run_id"], case["case_id"])
-                    reason = "用例评测处理失败。"
-                    checks = [{**spec, **evidence("unknown", reason)} for spec in check_definitions(case)]
-                    result = {**view, "case_status": "unknown", "checks": checks,
-                              "rule_results": [check for check in checks if check.get("type") != "judge"],
-                              "judge_results": [check for check in checks if check.get("type") == "judge"],
-                              "dimensions": {dim: "unknown" if any(check["dimension"] == dim for check in checks) else "na"
-                                             for dim in DIMENSIONS},
-                              "evaluation_error": {"code": "CASE_EVALUATION_FAILED", "message": reason}}
-                if record.get("trace_snapshot_id"):
-                    for check in result["checks"]:
-                        links = [resolve(record, ref).get("span_ref") for ref in check["evidence_refs"]]
-                        check["trace_evidence_refs"] = [link for link in links if link is not None]
-                result.update(title=case["title"], input=case["input"], case_turns=case["turns"])
+                categories = suite.get("evaluator_snapshot", {}).get("categories", {}).get(case["case_id"])
+                result = self.workers.evaluation.submit(self.score_case, case, record, judge, status["run_id"], categories).result()
                 with self.lock:
                     write_json(directory / "cases" / filename, result)
                     rows.append(result)
@@ -468,19 +508,43 @@ class Backend:
             report = build_report(public_status(final_status), rows, suite)
             write_json(directory / "report.json", report)
             atomic_write(directory / "report.html", render_report(report))
-            # Do not expose a completed run before the execution slot is ready for its successor.
             with self.lock:
                 write_json(path, final_status)
-                self.current_run = None
-                self.slot.release()
         except Exception as error:
             LOGGER.error("Evaluation failed for run %s: %s", status["run_id"], type(error).__name__)
             with self.lock:
-                try:
-                    self.fail_run(path, status, "RUN_FAILED")
-                finally:
-                    self.current_run = None
-                    self.slot.release()
+                self.fail_run(path, status, "RUN_FAILED")
+
+    @staticmethod
+    def score_case(case, record, judge, run_id, categories=None):
+        view = dict(record)
+        try:
+            callback = (lambda spec: judge.evaluate(case, view, spec)) if judge else {}
+            result = evaluate(case, view, callback)
+        except Exception:
+            LOGGER.error("Case evaluation failed for run %s and case %s", run_id, case["case_id"])
+            reason = "用例评测处理失败。"
+            checks = [{**spec, **evidence("unknown", reason)} for spec in check_definitions(case)]
+            result = {**view, "case_status": "unknown", "checks": checks,
+                      "rule_results": [check for check in checks if check.get("type") != "judge"],
+                      "judge_results": [check for check in checks if check.get("type") == "judge"],
+                      "dimensions": {dim: "unknown" if any(check["dimension"] == dim for check in checks) else "na"
+                                     for dim in DIMENSIONS},
+                      "evaluation_error": {"code": "CASE_EVALUATION_FAILED", "message": reason}}
+        if categories is not None:
+            from .evaluator_center import gate_status
+            for check in result["checks"]:
+                check["category"] = categories.get(check["check_id"], "diagnostic")
+            gate = gate_status(result["checks"])
+            if gate == "pass" and record.get("execution", {}).get("status") == "failed":
+                gate = "unknown"
+            result.update(gate_status=gate, case_status=gate)
+        if record.get("trace_snapshot_id"):
+            for check in result["checks"]:
+                links = [resolve(record, ref).get("span_ref") for ref in check["evidence_refs"]]
+                check["trace_evidence_refs"] = [link for link in links if link is not None]
+        result.update(title=case["title"], input=case["input"], case_turns=case["turns"])
+        return result
 
     def run_statuses(self):
         return [public_status(read_json(path / "status.json")) for path in self.runs.iterdir()
