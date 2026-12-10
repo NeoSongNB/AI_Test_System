@@ -4,6 +4,8 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
+from .attribution import AttributionCenter
+from .evaluator_center import EvaluatorCenter
 from .regression import compare_runs
 from .store import conflict, fields, fingerprint, invalid, missing, now, read_json, write_json
 
@@ -34,10 +36,6 @@ def bound_evaluator_version(backend, report):
         return identity
     # Independent Evaluator Center also records version bindings when its
     # rescore route delegates to the existing Workbench engine.
-    try:
-        from .evaluator_center import EvaluatorCenter
-    except ImportError:
-        return None
     binding = EvaluatorCenter(backend).load()["rescores"].get(report["run_id"])
     return binding["version_id"] if binding else None
 
@@ -45,11 +43,11 @@ def bound_evaluator_version(backend, report):
 def calibration_result(backend, identity):
     if identity is None:
         return None
-    try:
-        from .evaluator_center import EvaluatorCenter
-    except ImportError:
-        raise invalid("校准中心尚未接入，先使用人工来源说明。") from None
     return EvaluatorCenter(backend).calibration_result(identity)
+
+
+def scoring_hash(report):
+    return report.get("evaluator_snapshot_hash") or (report.get("evaluator_snapshot") or {}).get("snapshot_hash")
 
 
 def score_version(backend, report):
@@ -81,8 +79,6 @@ def source_checks(report, source):
 
 def assess(backend, proposal, candidate, candidate_calibration_id=None):
     baseline = backend.report(proposal["baseline_run_id"])
-    # Use the existing regression diff. In the evaluator loop, changed scoring
-    # fields deliberately invalidate a performance comparison of Agent runs.
     diff = compare_runs(baseline, candidate)
     reasons = []
     first_calibration = second_calibration = None
@@ -156,6 +152,8 @@ def assess(backend, proposal, candidate, candidate_calibration_id=None):
         if second_calibration:
             if second_calibration["version_id"] != after["evaluator_version_id"]:
                 reasons.append("校准结果不属于候选运行绑定的评测器版本。")
+            if second_calibration.get("snapshot_hash") != scoring_hash(candidate):
+                reasons.append("候选重评分与校准使用的 Rubric 快照不一致。")
             if not second_calibration.get("samples"):
                 reasons.append("候选校准结果没有样本。")
             if first_calibration:
@@ -235,15 +233,31 @@ class IterationCenter:
                 raise invalid("kind 须为 agent 或 evaluator。")
             baseline = self.backend.report(payload["baseline_run_id"])
             source = payload["source"]
-            fields(source, (), ("case_id", "check_id", "attribution_id", "calibration_id", "note"))
+            fields(source, (), ("case_id", "check_id", "attribution_id", "online_attribution_id", "calibration_id", "note"))
             source = {name: optional_ref(source.get(name), name) for name in
-                      ("case_id", "check_id", "attribution_id", "calibration_id")}
+                      ("case_id", "check_id", "attribution_id", "online_attribution_id", "calibration_id")}
             if payload["source"].get("note") is not None:
                 source["note"] = clean(payload["source"]["note"], "来源说明")
             if source["case_id"] and not any(row["case_id"] == source["case_id"] for row in baseline["cases"]):
                 raise invalid("来源 Case 不属于基线报告。")
             if source["check_id"] and not source_checks(baseline, source):
                 raise invalid("来源检查不属于基线报告中的 Case。")
+            if source["attribution_id"]:
+                attribution = AttributionCenter(self.backend).detail(source["attribution_id"])
+                if (attribution["status"] != "confirmed" or
+                        attribution["source"].get("run_id") != baseline["run_id"] or
+                        any(attribution["source"].get(name) != source[name] for name in ("case_id", "check_id"))):
+                    raise invalid("关联归因须已确认，且和基线 Run、Case、检查项一致。")
+            if source["online_attribution_id"]:
+                attribution = AttributionCenter(self.backend).detail(source["online_attribution_id"])
+                measured = attribution.get("execution") or {}
+                version = agent_version(baseline) or {}
+                if (attribution["status"] != "confirmed" or not attribution.get("candidate_id") or
+                        not attribution["source"].get("evaluation_id") or source["check_id"] is None or
+                        attribution["source"]["check_id"] != source["check_id"] or
+                        any(not measured.get(name) or measured[name] != version.get(key) for name, key in
+                            (("agent_id", "agent_id"), ("agent_version", "config_version")))):
+                    raise invalid("关联在线归因须已确认并回流，且与离线基线使用同一 Agent 配置及检查项。")
             if kind == "agent":
                 version = agent_version(baseline)
                 if not version or baseline.get("mode") != "external_http":
@@ -256,6 +270,8 @@ class IterationCenter:
                 baseline_calibration = calibration_result(self.backend, source["calibration_id"])
                 if baseline_calibration and baseline_calibration["version_id"] != version["evaluator_version_id"]:
                     raise invalid("基线校准结果不属于基线运行绑定的独立评测器版本。")
+                if baseline_calibration and baseline_calibration.get("snapshot_hash") != scoring_hash(baseline):
+                    raise invalid("基线校准结果与基线报告使用的 Rubric 快照不一致。")
                 if not (source["calibration_id"] or source.get("note")):
                     raise invalid("Evaluator 迭代须提供校准样本 ID 或校准来源说明。")
             planned = optional_ref(payload.get("planned_version"), "计划候选版本")
@@ -277,6 +293,29 @@ class IterationCenter:
             data["items"][identity] = row
             return 201, deepcopy(row)
         return self._write("create", None, payload, key, operation)
+
+    def candidate_rescore(self, identity, payload, key):
+        def operation(data):
+            fields(payload, ("version_id",), ("judge_profile", "judge_model"))
+            row = self._item(data, identity)
+            if row["kind"] != "evaluator" or row["status"] not in ("draft", "compared"):
+                raise conflict("ITERATION_NOT_OPEN", "仅未审核的评测标准方案可以试评候选标准。")
+            version_id = optional_ref(payload["version_id"], "候选评测器版本")
+            if not version_id or version_id == row["baseline_version"]["evaluator_version_id"]:
+                raise invalid("请选择不同于基线的候选评测器版本。")
+            version = EvaluatorCenter(self.backend).version(version_id)
+            if version["status"] != "draft":
+                raise conflict("EVALUATOR_NOT_DRAFT", "此入口用于试评未发布的候选标准。")
+            request = {"evaluator_version_id": version_id, "judge_profile": "off",
+                       **{name: payload[name] for name in ("judge_profile", "judge_model") if name in payload}}
+            scoped_key = "iteration-rescore:" + fingerprint([identity, key])
+            status, result = self.backend.rescore(row["baseline_run_id"], request, scoped_key,
+                                                  allow_draft_evaluator=True)
+            row["updated_at"] = now()
+            row["events"].append({"action": "candidate_rescore", "at": row["updated_at"],
+                                  "candidate_run_id": result["run_id"], "version_id": version_id})
+            return status, result
+        return self._write("candidate_rescore", identity, payload, key, operation)
 
     def compare(self, identity, payload, key):
         def operation(data):
@@ -309,6 +348,12 @@ class IterationCenter:
             if decision == "approve" and row["comparison"]["gate"] != required:
                 raise conflict("ITERATION_GATE_NOT_MET", "回归未满足本闭环的人工确认前提。", {
                     "reasons": row["comparison"]["reasons"]})
+            if decision == "approve" and row["kind"] == "evaluator":
+                calibration = row["comparison"].get("candidate_calibration")
+                if calibration:
+                    current = EvaluatorCenter(self.backend).version(calibration["version_id"])
+                    if fingerprint(current["rubrics"]) != calibration["snapshot_hash"]:
+                        raise conflict("EVALUATOR_DRAFT_CHANGED", "候选 Rubric 已修改，请重新试评和校准后再审核。")
             stamp = now()
             review = {"decision": decision, "reviewer": clean(payload["reviewer"], "审核人", 120),
                       "reason": clean(payload["reason"], "审核意见"), "at": stamp,
@@ -317,3 +362,26 @@ class IterationCenter:
             row["events"].append({"action": row["status"], **review})
             return 200, deepcopy(row)
         return self._write("review", identity, payload, key, operation)
+
+    def release(self, identity, payload, key):
+        def operation(data):
+            fields(payload, ())
+            row = self._item(data, identity)
+            comparison = row["comparison"] or {}
+            if (row["kind"] != "evaluator" or row["status"] != "approved" or
+                    not comparison.get("candidate_calibration")):
+                raise conflict("ITERATION_NOT_APPROVED", "请先校准并审核通过候选评测器版本。")
+            if row.get("release"):
+                return 200, deepcopy(row)
+            version_id = comparison["candidate_version"]["evaluator_version_id"]
+            center = EvaluatorCenter(self.backend)
+            current = center.version(version_id)
+            if fingerprint(current["rubrics"]) != comparison["candidate_calibration"]["snapshot_hash"]:
+                raise conflict("EVALUATOR_DRAFT_CHANGED", "候选 Rubric 已修改，请重新试评和校准后再审核发布。")
+            published = center.publish(version_id)
+            stamp = now()
+            row.update(release={"version_id": version_id, "published_at": published["published_at"], "at": stamp},
+                       updated_at=stamp)
+            row["events"].append({"action": "released", **row["release"]})
+            return 200, deepcopy(row)
+        return self._write("release", identity, payload, key, operation)

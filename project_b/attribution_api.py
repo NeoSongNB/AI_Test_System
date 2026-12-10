@@ -6,30 +6,34 @@ from .store import missing
 
 RESOURCE = re.compile(r"/attributions/([a-f0-9]{64})(?:/(review|case-candidate))?")
 RUN = re.compile(r"/attributions/runs/([a-f0-9]{32})")
+ONLINE = re.compile(r"/attributions/online-evaluations/([a-f0-9]{32})")
 
 
 def handles(path):
     return path == "/attributions" or path.startswith("/attributions/")
 
 
-def route(backend, path, query, handler):
+def route(backend, path, query, handler, *, online=None):
     from .api import parameters, page, read_body, choice
     from .service import paginate
 
     method = handler.command
     with backend.lock:
         backend.ensure_catalog_ready()
-        center = AttributionCenter(backend)
+        center = AttributionCenter(backend, online)
         if method == "GET":
             if path == "/attributions":
-                args = parameters(query, ("run_id", "status", "offset", "limit"))
+                args = parameters(query, ("run_id", "evaluation_id", "status", "offset", "limit"))
                 choice(args, "status", ("draft", "confirmed", "insufficient"))
                 offset, limit = page(args)
-                return 200, paginate(center.list(args.get("run_id"), args.get("status")), offset, limit)
+                return 200, paginate(center.list(args.get("run_id"), args.get("status"),
+                                                  args.get("evaluation_id")), offset, limit)
             parameters(query)
             match = RUN.fullmatch(path)
             if match:
                 return 200, center.run(match[1])
+            if match := ONLINE.fullmatch(path):
+                return 200, center.online_failures(match[1])
             item = RESOURCE.fullmatch(path)
             if item and item[2] is None:
                 return 200, center.detail(item[1])

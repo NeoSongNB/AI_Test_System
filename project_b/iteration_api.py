@@ -5,7 +5,7 @@ import re
 from .iteration_center import IterationCenter, KINDS, STATES
 from .store import missing
 
-RESOURCE = re.compile(r"/iterations/([a-f0-9]{32})(?:/(compare|review))?")
+RESOURCE = re.compile(r"/iterations/([a-f0-9]{32})(?:/(candidate-rescore|compare|review|release))?")
 
 
 def handles(path):
@@ -31,8 +31,12 @@ def route(backend, resource, query, handler):
         parameters(query)
         if resource == "/iterations":
             return center.create(read_body(handler), request_key(handler))
+        if match and match[2] == "candidate-rescore":
+            return center.candidate_rescore(match[1], read_body(handler), request_key(handler))
         if match and match[2] == "compare":
             return center.compare(match[1], read_body(handler), request_key(handler))
         if match and match[2] == "review":
             return center.review(match[1], read_body(handler), request_key(handler))
+        if match and match[2] == "release":
+            return center.release(match[1], read_body(handler), request_key(handler))
     raise missing("迭代中心接口")
