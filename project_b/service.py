@@ -547,8 +547,10 @@ class Backend:
         return result
 
     def run_statuses(self):
-        return [public_status(read_json(path / "status.json")) for path in self.runs.iterdir()
-                if is_run_id(path.name) and (path / "status.json").is_file()]
+        # Readers use the same lock as status.json replacement on Windows.
+        with self.lock:
+            return [public_status(read_json(path / "status.json")) for path in self.runs.iterdir()
+                    if is_run_id(path.name) and (path / "status.json").is_file()]
 
     def list_runs(self, filters, offset, limit):
         matching = [row for row in self.run_statuses() if all(row.get(key) == value for key, value in filters.items())]
@@ -610,24 +612,25 @@ class Backend:
                 "attempts": [project_attempt(row, context) for row in rows]}
 
     def records(self, run_id):
-        directory = run_dir(self.runs, run_id)
-        raw = directory / "source-records.json"
-        normalized = read_json(directory / "records.json")
-        status = read_json(directory / "status.json")
-        if status["mode"] == EXTERNAL_MODE:
-            if status["status"] != "completed" and not normalized:
-                paths = [directory / "executions" / f"{identity}.{index}.json"
-                         for identity in status["case_versions"] for index in range(status["repeat_count"])]
-                normalized = [read_json(path) for path in paths if path.is_file()]
-            tasks = directory / "external-tasks.json"
-            return {"run_id": run_id, "records": normalized, "source_records": normalized,
-                    "external_tasks": read_json(tasks) if tasks.is_file() else []}
-        return {"run_id": run_id, "records": normalized, "source_records": read_json(raw) if raw.is_file() else normalized}
+        with self.lock:
+            directory = run_dir(self.runs, run_id)
+            raw = directory / "source-records.json"
+            normalized = read_json(directory / "records.json")
+            status = read_json(directory / "status.json")
+            if status["mode"] == EXTERNAL_MODE:
+                if status["status"] != "completed" and not normalized:
+                    paths = [directory / "executions" / f"{identity}.{index}.json"
+                             for identity in status["case_versions"] for index in range(status["repeat_count"])]
+                    normalized = [read_json(path) for path in paths if path.is_file()]
+                tasks = directory / "external-tasks.json"
+                return {"run_id": run_id, "records": normalized, "source_records": normalized,
+                        "external_tasks": read_json(tasks) if tasks.is_file() else []}
+            return {"run_id": run_id, "records": normalized, "source_records": read_json(raw) if raw.is_file() else normalized}
 
     def report(self, run_id, format="json"):
-        directory = run_dir(self.runs, run_id)
-        if read_json(directory / "status.json")["status"] != "completed":
+        if self.read_run_state(run_id)["status"] != "completed":
             raise conflict("RUN_NOT_COMPLETED", "只有已完成的运行提供完整报告。")
+        directory = self.runs / run_id
         if format == "html":
             return (directory / "report.html").read_bytes()
         return read_json(directory / "report.json")

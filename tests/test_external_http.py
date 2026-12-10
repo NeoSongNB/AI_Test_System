@@ -271,12 +271,16 @@ class ExternalHTTPTest(unittest.TestCase):
         self.assertEqual(progress["status"], "running")
         self.assertEqual(self.request(f"/runs/{run}/records")["external_tasks"][0]["task_id"], "mock-1")
         self.assertEqual(job, self.request("/runs", payload, key="async-run", expected=202))
-        self.request("/runs", payload, expected=409)
+        second = self.request("/runs", payload, key="async-run-2", expected=202)["run_id"]
+        self.assertNotEqual(second, run)
         self.request("/runs", {**payload, "repeat_count": 2}, key="async-run", expected=409)
         result = self.report(run)["cases"][0]
         self.assertEqual(result["turns"][0]["external_task_id"], "mock-1")
         self.assertEqual(result["execution"]["external_status"], "success")
-        self.assertEqual(len(self.mock.requests), 1)
+        queued_result = self.report(second)["cases"][0]
+        self.assertEqual(queued_result["turns"][0]["external_task_id"], "mock-2")
+        self.assertEqual(queued_result["execution"]["external_status"], "success")
+        self.assertEqual(len(self.mock.requests), 2)
 
         scenarios = {"async_failure": "AGENT_TASK_FAILED", "needs_input": "INTERACTION_REQUIRED",
                      "async_timeout": "AGENT_EXECUTION_TIMEOUT", "missing_id": "TASK_ID_MAPPING_ERROR",
