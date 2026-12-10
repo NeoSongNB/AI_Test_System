@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .settings import Settings
 from .checks import EVALUATOR_VERSION, combine, evaluate
+from .evaluator_center import EvaluatorCenter
 from .online_metrics import (DIMENSIONS, GRAINS, OBSERVED, epoch, evidence_ref, finite, group_tasks, label, monitoring,
                              now_seconds, percentile, rate, read_traces, root_agent, timestamp, trace_stats)
 from .online_operations import OnlineOperations
@@ -147,7 +148,10 @@ def scoring(frozen, evaluator, policy):
             checks[check["check_id"]] = {**check, "status": "na" if check.get("applicable") is False else "unknown",
                                          "reason": "缺少该业务任务的参考答案。", "evidence_refs": []}
     result = [checks[check["check_id"]] for check in evaluator["checks"]]
+    categories = evaluator.get("categories", {})
     for check in result:
+        if check["check_id"] in categories:
+            check["category"] = categories[check["check_id"]]
         refs = []
         for path in check["evidence_refs"]:
             match = re.match(r"^trace_spans\[(\d+)\]", path)
@@ -157,7 +161,7 @@ def scoring(frozen, evaluator, policy):
                 refs.extend(frozen["trace_refs"])
         check["trace_refs"] = list({encode(ref): ref for ref in refs}.values())
     required = [check["status"] for check in result if check["required"]]
-    return {"rubric_results": result, "quality": combine(check["status"] for check in result),
+    return {"rubric_results": result, "quality": combine(required if categories else (check["status"] for check in result)),
             "required_status": combine(required), "judge_usage": {"calls": 0, "cost": 0},
             "sampling_mode": policy["mode"]}
 
@@ -234,7 +238,7 @@ class OnlineCenter(OnlineOperations):
                     raise conflict("ONLINE_REVISION_CHANGED", "配置已更新，请刷新后再编辑。")
                 base = {k: v for k, v in current.items() if k not in {"id", "revision", "updated_at", "evaluator_version"}}
                 if kind == "policy":
-                    base["evaluator"] = {k: base["evaluator"][k] for k in ("suite_id", "suite_version", "case_id")}
+                    base["evaluator"] = {k: base["evaluator"][k] for k in ("suite_id", "suite_version", "case_id", "evaluator_version_id") if k in base["evaluator"]}
                 proposed = {**base, **proposed}
             elif len(self.store.configs(db, kind)) >= 100:
                 raise conflict("ONLINE_CONFIG_LIMIT", "当前配置数量已达上限。")
@@ -265,7 +269,7 @@ class OnlineCenter(OnlineOperations):
             baseline = percentile(durations, .95) if len(durations) >= 20 else None
             for identity, rows, original in groups:
                 matching = [row for row in rows if policy_matches(row, policy)]
-                if not matching or not any(row["collection_status"] != "collecting" for row in matching):
+                if not matching or any(row["collection_status"] == "collecting" for row in rows):
                     continue
                 anomalies = [row for row in matching if row["status"] in {"error", "timeout", "cancelled"}
                              or row["collection_status"] == "partial"
@@ -370,6 +374,48 @@ class OnlineCenter(OnlineOperations):
             db.execute("INSERT INTO reviews VALUES (?,?,?,?)", (review_id, identity, now_seconds(), reason))
             db.execute("UPDATE evaluations SET review_id=? WHERE id=?", (review_id, identity))
         return {"review_id": review_id, "evaluation_id": identity, "status": "pending"}
+
+    @staticmethod
+    def review_progress(state, reason, rubric_results, reviewed):
+        if reason in {"evidence_or_judge", "required_unknown"}:
+            rubric_results = [check for check in rubric_results if check["status"] == "unknown"
+                              and (reason != "required_unknown" or check["required"])]
+        checks = [check["check_id"] for check in rubric_results]
+        if state in {"failed", "cancelled"} or (state == "completed" and not checks):
+            return "unavailable", checks
+        if state == "completed" and set(checks) <= reviewed:
+            return "reviewed", checks
+        return "pending", checks
+
+    def review_queue(self):
+        reviewed = EvaluatorCenter(self.backend).reviewed_online_checks()
+        with self.store.connect() as db:
+            entries = db.execute("""SELECT r.id AS review_id,r.reason,r.created,
+                                      e.id AS evaluation_id,e.evaluator_version,e.state,e.result
+                                    FROM reviews r JOIN evaluations e ON e.id=r.evaluation_id
+                                    ORDER BY r.created DESC,r.id""").fetchall()
+        queue = []
+        for row in entries:
+            rubric_results = json.loads(row["result"] or "{}").get("rubric_results", [])
+            status, checks = self.review_progress(row["state"], row["reason"], rubric_results,
+                                                  reviewed.get(row["review_id"], set()))
+            queue.append({"review_id": row["review_id"], "evaluation_id": row["evaluation_id"],
+                          "evaluator_version": row["evaluator_version"], "reason": row["reason"],
+                          "status": status, "check_ids": checks, "created_at": timestamp(row["created"])})
+        return sorted(queue, key=lambda row: row["status"] != "pending")
+
+    def review_detail(self, review_id):
+        with self.store.connect() as db:
+            review = db.execute("SELECT evaluation_id,reason FROM reviews WHERE id=?", (review_id,)).fetchone()
+            if not review:
+                raise missing("在线复核")
+            job = self.store.evaluation(db, review["evaluation_id"])
+            policy = self.store.config(db, "policy", job["policy_id"], job["policy_revision"])
+        row = self.evaluation_view(job, detail=True)
+        reviewed = EvaluatorCenter(self.backend).reviewed_online_checks().get(review_id, set())
+        status, checks = self.review_progress(job["state"], review["reason"], row.get("rubric_results", []), reviewed)
+        return {**row, "case_id": policy["evaluator"]["case_id"], "reason": review["reason"],
+                "review_status": status, "review_check_ids": checks, "reviewed_check_ids": sorted(reviewed)}
 
     def change_evaluation(self, identity, action, key, payload):
         fields(payload, (), ("reason",) if action == "review" else ())
@@ -482,7 +528,14 @@ class OnlineCenter(OnlineOperations):
 
     def evaluation(self, identity):
         with self.store.connect() as db:
-            return self.evaluation_view(self.store.evaluation(db, identity), detail=True)
+            job = self.store.evaluation(db, identity)
+            row = self.evaluation_view(job, detail=True)
+            review = db.execute("SELECT reason FROM reviews WHERE id=?", (job["review_id"],)).fetchone() if job["review_id"] else None
+        if review:
+            reviewed = EvaluatorCenter(self.backend).reviewed_online_checks().get(job["review_id"], set())
+            row["review_status"], _ = self.review_progress(job["state"], review["reason"],
+                                                           row.get("rubric_results", []), reviewed)
+        return row
 
     def evaluations(self, options, *, detail=False, offset=0, limit=100):
         start, end, filters = self.window(options)
@@ -507,9 +560,18 @@ class OnlineCenter(OnlineOperations):
             total = db.execute("SELECT count(*)" + source, arguments).fetchone()[0]
             if detail and total > 20000:
                 raise invalid("请缩小评测统计的时间范围。")
-            jobs = db.execute("SELECT e.*,s.body AS snapshot" + source + " ORDER BY e.created DESC,e.id LIMIT ? OFFSET ?",
+            review_reason = ",(SELECT r.reason FROM reviews r WHERE r.id=e.review_id) AS review_reason" if detail else ""
+            jobs = db.execute("SELECT e.*,s.body AS snapshot" + review_reason + source + " ORDER BY e.created DESC,e.id LIMIT ? OFFSET ?",
                               (*arguments, limit, offset)).fetchall()
-        return [self.evaluation_view(job, detail=detail) for job in jobs], total
+        rows = [self.evaluation_view(job, detail=detail) for job in jobs]
+        if detail:
+            reviewed = EvaluatorCenter(self.backend).reviewed_online_checks()
+            for row, job in zip(rows, jobs):
+                if job["review_id"] and job["review_reason"]:
+                    row["review_status"], _ = self.review_progress(
+                        job["state"], job["review_reason"], row.get("rubric_results", []),
+                        reviewed.get(job["review_id"], set()))
+        return rows, total
 
     def summaries(self, options):
         rows, total = self.evaluations(options, detail=True, limit=20000)
@@ -539,7 +601,7 @@ class OnlineCenter(OnlineOperations):
         with self.store.connect() as db:
             scans = { (row["policy_id"], row["revision"]): dict(row) for row in db.execute("SELECT * FROM sampling_scans") }
         return {**overall, "sampled": total, "evaluated": len(complete), "eligible_population": None,
-                "sampling_coverage": None, "pending_review": sum(bool(row["review_id"]) for row in rows),
+                "sampling_coverage": None, "pending_review": sum(row.get("review_status") == "pending" for row in rows),
                 "bad_candidates": sum(row["quality"] == "fail" and bool(row["candidate_id"]) for row in rows),
                 "groups": [{"policy_id": key[0], "policy_revision": key[1], "source": key[2],
                             "latest_scan": scans.get(key[:2]) if key[2] != "manual" else None, **quality(group)}

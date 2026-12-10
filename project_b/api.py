@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import parse_qs
 
-from . import online_api
+from . import online_api, attribution_api, evaluator_api, iteration_api
 from .case_center import REVIEW_STATES, SOURCES
 from .case_generation import generate
 from .data import CASE_TYPES, SCOPES, normalize_case, version_id
@@ -297,6 +297,12 @@ def dispatch(backend, online, resource, raw_query, handler):
         raise invalid("请求参数无法解析。") from exc
     center_prefix = "/case-center/"
     center_path = resource[len(center_prefix) - 1:] if resource.startswith(center_prefix) else None
+    if iteration_api.handles(resource):
+        return iteration_api.route(backend, resource, query, handler)
+    if evaluator_api.handles(resource):
+        return evaluator_api.route(backend, resource, query, handler, online=online)
+    if attribution_api.handles(resource):
+        return attribution_api.route(backend, resource, query, handler, online=online)
     if trace_api.handles(resource):
         return trace_api.route(backend, resource, query, handler)
     if online_api.matches(resource):

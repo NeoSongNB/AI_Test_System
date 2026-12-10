@@ -324,6 +324,39 @@ class OnlineHTTPTests(unittest.TestCase):
         center.run_patrols(slot)
         self.assertEqual(self.api("GET", path + "/executions")["total"], 2)
 
+    def test_online_sampling_waits_for_parent_spans_and_trace_end(self):
+        center = self.app.online
+        client = self.client
+
+        @client.trace("库存工具", "tool")
+        def lookup():
+            return True
+
+        @client.trace("购物", "agent")
+        def agent():
+            lookup()
+            self.assertTrue(client.flush(2))
+            trace = self.api("GET", f"/traces/{AGENT}/{context.trace_id}")
+            self.assertEqual(trace["collection_status"], "collecting")
+            self.api("POST", "/sampling-policies", {"name": "等待在线 Trace 完成", "agent_id": AGENT,
+                     "mode": "all", "enabled": True, "evaluator": {
+                         "suite_id": "online-test", "suite_version": "1", "case_id": "shopping"}}, expected=201)
+            center.sample(now_seconds())
+            self.assertEqual(self.api("GET", "/online-evaluations")["total"], 0)
+            return {"received": {"message": "实际回答"}}
+
+        metadata = {"traffic_source": "online", "task_id": "slow-response", "task_type": "shopping"}
+        with client.trace_context(metadata={**metadata, "task_phase": "step"}):
+            lookup()
+        with client.trace_context(metadata={**metadata, "task_phase": "final"}) as context:
+            agent()
+        self.assertTrue(client.flush(2))
+        center.sample(now_seconds())
+        rows = self.wait_for(lambda: self.api("GET", "/online-evaluations")["items"],
+                             lambda items: len(items) == 1 and items[0]["status"] == "completed")
+        self.assertEqual(rows[0]["evidence_status"], "complete")
+        self.assertEqual(rows[0]["quality"], "fail")
+
     def test_verified_record_import_and_delivery_counters(self):
         record = {"agent_id": AGENT, "agent_version": "1", "record_id": "manual-order", "confirmed_real": True,
                   "outcome_verified": True, "record": {"environment_id": "sandbox", "data_kind": "online",

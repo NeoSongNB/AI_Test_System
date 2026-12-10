@@ -46,19 +46,21 @@ class ProcessRecoveryTests(unittest.TestCase):
                                "checks": [{"check_id": "observed", "dimension": "result", "type": "exists",
                                            "source": "output", "required": True}]}]}, status=201)
                 parameters = {"suite_id": "process", "suite_version": "1"}
-                finished = self.api(port, "POST", "/runs", {**parameters, "mode": "records", "records": [
-                    {"case_id": "demo", "environment_id": "test", "source_task_id": "finished",
-                     "output": {"status": "ok"}}]}, key="process-finished", status=202)["run_id"]
-                deadline = monotonic() + 5
-                while self.api(port, "GET", f"/runs/{finished}")["status"] != "completed":
-                    self.assertLess(monotonic(), deadline)
-                    sleep(.03)
+                records = {**parameters, "mode": "records", "records": [
+                    {"case_id": "demo", "environment_id": "test", "source_task_id": "evidence",
+                     "output": {"status": "ok"}}]}
+                finished = self.api(port, "POST", "/runs", records, key="process-finished", status=202)["run_id"]
+                self.wait_status(port, finished, "completed")
                 before = self.api(port, "GET", f"/runs/{finished}/report")
                 config = shopping_config(agent.server_port)
                 self.api(port, "POST", "/agents", config, key="process-agent", status=201)
                 body = {**parameters, "mode": "external_http", "agent_id": config["agent_id"], "agent_config_version": "1"}
                 interrupted = self.api(port, "POST", "/runs", body, key="process-interrupted", status=202)["run_id"]
                 self.assertTrue(entered.wait(5))
+                second = self.api(port, "POST", "/runs", body, key="process-second", status=202)["run_id"]
+                self.wait_status(port, second, "running")
+                queued = self.api(port, "POST", "/runs", records, key="process-queued", status=202)["run_id"]
+                self.assertEqual(self.api(port, "GET", f"/runs/{queued}")["status"], "queued")
                 process.kill()
                 process.wait(timeout=8)
             finally:
@@ -70,12 +72,29 @@ class ProcessRecoveryTests(unittest.TestCase):
                 self.assertEqual(self.api(port, "GET", f"/runs/{finished}/report"), before)
                 self.assertEqual(self.api(port, "POST", "/runs", body, key="process-interrupted",
                                           status=202)["run_id"], interrupted)
-                state = self.api(port, "GET", f"/runs/{interrupted}")
-                self.assertEqual((state["status"], state["error"]["code"]), ("failed", "INTERRUPTED"))
-                self.assertIn(b"event: run.failed", self.api(port, "GET", f"/runs/{interrupted}/events"))
+                for claimed in (interrupted, second):
+                    state = self.api(port, "GET", f"/runs/{claimed}")
+                    self.assertEqual((state["status"], state["error"]["code"]), ("failed", "INTERRUPTED"))
+                    self.assertIn(b"event: run.failed", self.api(port, "GET", f"/runs/{claimed}/events"))
+                self.wait_status(port, queued, "completed")
+                self.assertEqual(self.api(port, "POST", "/runs", records, key="process-queued",
+                                          status=202)["run_id"], queued)
+                self.assertEqual(self.api(port, "GET", f"/runs/{queued}/records")["records"][0]["output"],
+                                 {"status": "ok"})
+                self.assertIn(b"event: run.completed", self.api(port, "GET", f"/runs/{queued}/events"))
                 self.assertEqual(calls, 1)
             finally:
                 self.stop_app(restarted)
+
+    def wait_status(self, port, run_id, expected):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            state = self.api(port, "GET", f"/runs/{run_id}")
+            if state["status"] == expected:
+                return
+            self.assertNotIn(state["status"], ("completed", "failed"), state)
+            sleep(.03)
+        self.fail(f"Run {run_id} did not reach {expected}")
 
     @staticmethod
     def api(port, method, route, body=None, *, key=None, status=200):

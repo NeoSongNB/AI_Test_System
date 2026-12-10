@@ -65,6 +65,13 @@ async function click(selector) {
   await waitFor(() => evaluate("Boolean(" + sel(selector) + "?.getClientRects().length && !" + sel(selector) + ".disabled)"), selector);
   await evaluate(sel(selector) + ".click()");
 }
+async function change(selector, value) {
+  await evaluate(`(() => {
+    const element = ${sel(selector)};
+    element.value = ${JSON.stringify(value)};
+    element.dispatchEvent(new Event("change", {bubbles:true}));
+  })()`);
+}
 
 async function screenshot(name) {
   const png = await cdp("Page.captureScreenshot", { format: "png" });
@@ -119,7 +126,53 @@ try {
   assert.equal(evaluation.quality, "fail");
   assert.equal((await read("/case-center/candidates/" + evaluation.candidate_id)).status, "pending");
   await screenshot("evaluation");
-  await click(action("modal-close"));
+
+  await click(action("evaluation-review", fixture.evaluation_id));
+  const review = await waitFor(async () => (await read("/online-evaluations/" + fixture.evaluation_id)).review_id,
+    "online review queued");
+  await click(action("evaluation-open-review", review));
+  await waitFor(() => evaluate(sel("#eval-review-target") + ".options.length === 2"), "Rubric loaded in Evaluator center");
+  assert.equal(await evaluate(sel("#eval-review-online") + ".value"), review);
+  await change("#eval-review-target", "0");
+  assert.match(await text("#eval-review-evidence"), /自动评分：失败/);
+  assert.ok(await evaluate(`Boolean(${sel('#eval-review-evidence a[href*="' + fixture.trace_id + '"]')})`));
+  await change("#eval-review-form [name=reviewer]", "验收评测员");
+  await change("#eval-review-form [name=reason]", "人工核对已冻结的测试回答");
+  await click("#eval-review-form [type=submit]");
+  const human = await waitFor(async () => (await read("/evaluator-center/reviews")).items
+    .find((row) => row.target.online_review_id === review), "human verdict persisted");
+  assert.equal(human.target.automatic.status, "fail");
+  assert.equal(human.human.status, "pass");
+  assert.equal((await read("/online-evaluations/" + fixture.evaluation_id)).review_status, "reviewed");
+  await screenshot("evaluator-online-review");
+
+  await change("#eval-version-form [name=evaluator_id]", "browser-evaluator");
+  await change("#eval-version-form [name=title]", "浏览器验收草稿");
+  await change("#eval-version-form [name=rubrics]", JSON.stringify([{category:"must_pass", check:{
+    check_id:"shopping-quality", dimension:"result", type:"equals", source:"output.received.message", expected:"偏离预期"
+  }}]));
+  await click("#eval-version-form [type=submit]");
+  const draft = await waitFor(async () => (await read("/evaluator-center/versions")).items
+    .find((row) => row.evaluator_id === "browser-evaluator"), "browser draft created");
+  await click('[data-eval-edit="' + draft.version_id + '"]');
+  await change("#eval-version-form [name=title]", "浏览器修订标准");
+  await click("#eval-version-form [type=submit]");
+  await waitFor(async () => (await read("/evaluator-center/versions/" + draft.version_id)).title === "浏览器修订标准",
+    "browser draft edited");
+  await click('[data-eval-publish="' + draft.version_id + '"]');
+  await waitFor(async () => (await read("/evaluator-center/versions/" + draft.version_id)).status === "published",
+    "browser draft published");
+  await waitFor(() => evaluate(sel("#eval-sample-review") + ".options.length === 2"), "human verdict selectable");
+  await change("#eval-sample-review", human.review_id);
+  await change("#eval-sample-form [name=confirmed_by]", "验收确认人");
+  await click("#eval-sample-form [type=submit]");
+  await waitFor(async () => (await read("/evaluator-center/calibration/samples")).items.length === 1, "sample confirmed");
+  await waitFor(() => evaluate(sel("#eval-calibration-version") + ".options.length === 2"), "published version selectable");
+  await change("#eval-calibration-version", draft.version_id);
+  await click("#eval-calibration-form [type=submit]");
+  await waitFor(async () => (await text("#eval-calibration-result"))?.includes("人机一致率 100%"), "online evidence calibration");
+  await screenshot("evaluator-calibration");
+
   await click('[data-view="catalog"]');
   await click('[data-center-tab="mining"]');
   const candidatePath = "/case-center/candidates/" + evaluation.candidate_id;
@@ -175,6 +228,7 @@ try {
   await cdp("Page.reload", { ignoreCache: true });
   await waitFor(async () => (await text("#online-body"))?.includes("Tool 调用"), "online dashboard after restart");
   assert.equal((await read("/online-evaluations/" + fixture.evaluation_id)).candidate_id, evaluation.candidate_id);
+  assert.equal((await read("/evaluator-center/online-reviews/" + review)).review_status, "reviewed");
   assert.equal((await read(candidatePath)).status, "approved");
   assert.equal((await read("/runs/" + patrol.run_id + "/report")).run_id, patrol.run_id);
 
@@ -188,6 +242,7 @@ try {
   assert.deepEqual(runtimeErrors, []);
   const summary = { evaluation_id: fixture.evaluation_id, candidate_id: evaluation.candidate_id,
     candidate_approved: true, alert_id: toolAlert.alert_id, patrol_run_id: patrol.run_id, sdk_online_trace_count: 2,
+    review_id: review, evaluator_version_id: draft.version_id, online_review_calibrated: true,
     restart_verified: true, viewport: bounds };
   await writeFile(join(output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   console.log(JSON.stringify(summary));

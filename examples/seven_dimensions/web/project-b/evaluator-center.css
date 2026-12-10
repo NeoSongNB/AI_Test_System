@@ -1,0 +1,16 @@
+#evaluator-center-root .eval-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+#evaluator-center-root .eval-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#evaluator-center-root .eval-panel{padding:18px;border:1px solid #d9dee6;border-radius:12px;background:var(--panel,#fff);min-width:0}
+#evaluator-center-root h2{font-size:17px;margin:0 0 12px}
+#evaluator-center-root h3{font-size:15px;margin-top:16px}
+#evaluator-center-root .eval-form{display:grid;gap:10px}
+#evaluator-center-root .eval-form label{display:grid;gap:4px;font-size:13px;font-weight:600}
+#evaluator-center-root input,#evaluator-center-root select,#evaluator-center-root textarea{width:100%;box-sizing:border-box;min-width:0}
+#evaluator-center-root .eval-form button{justify-self:start}
+#evaluator-center-root .eval-list{max-height:320px;overflow:auto;margin:12px 0;border-top:1px solid #e1e6ec}
+#evaluator-center-root .eval-list article{display:grid;gap:7px;padding:12px 0;border-bottom:1px solid #e1e6ec}
+#evaluator-center-root .eval-list strong,#evaluator-center-root .eval-list small{overflow-wrap:anywhere}
+#evaluator-center-root .eval-list button{justify-self:start}
+#evaluator-center-root .eval-json{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;padding:10px;background:#f5f7fa;border-radius:8px;font-size:12px}
+#evaluator-center-root .subtle{font-size:13px}
+@media(max-width:1000px){#evaluator-center-root .eval-grid{grid-template-columns:1fr}}

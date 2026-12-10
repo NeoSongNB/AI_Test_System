@@ -353,7 +353,9 @@ async function configEditor(kind, id) {
       ])]);
   }
   if (kind === "policy") {
-    configs += oselect("评测规则来源", "case_id", [["", "请先选择测试集版本"]], "online-case") +
+    const versions = await publishedEvaluatorVersions();
+    configs += oselect("独立评测标准（可选）", "evaluator_version_id", [["", "使用所选 Case 内标准"], ...versions.map(row => [row.version_id, row.title + " / v" + row.version])]) +
+      oselect("评测规则来源", "case_id", [["", "请先选择测试集版本"]], "online-case") +
       oselect("抽样方式", "mode", ["random", "condition", "anomaly", "all"].map((value) => [value, onLabel(value)])) +
       ofield("抽样比例（0–1）", "ratio", current.ratio, "number", 'step="any" min="0.00001" max="1" placeholder="随机默认 0.05"') +
       ofield("每小时上限", "hourly_limit", current.hourly_limit ?? 25, "number", 'min="1" max="250" required') +
@@ -404,6 +406,7 @@ async function configEditor(kind, id) {
   const form = $("online-config");
   for (const field of form.querySelectorAll("select")) {
     const value = field.name === "suite" ? evaluator.suite_id && evaluator.suite_id + "@" + evaluator.suite_version :
+      field.name === "evaluator_version_id" ? evaluator.evaluator_version_id :
       field.name === "filter_status" ? condition.status : current[field.name];
     if (value) field.value = value;
   }
@@ -430,7 +433,7 @@ async function configEditor(kind, id) {
     const payload = {};
     const filters = {};
     for (const field of form.elements) {
-      if (!field.name || ["suite", "case_id"].includes(field.name)) continue;
+      if (!field.name || ["suite", "case_id", "evaluator_version_id"].includes(field.name)) continue;
       const value = field.type === "checkbox" ? field.checked : field.type === "number" ? field.valueAsNumber : field.value.trim();
       if (value === "" || Number.isNaN(value)) continue;
       if (field.name === "filter_versions") filters.versions = value.split(",").map((part) => part.trim()).filter(Boolean);
@@ -441,7 +444,10 @@ async function configEditor(kind, id) {
     if (kind !== "rule") {
       if (!form.elements.suite.value) return onlineError(new Error("请选择已发布测试集版本。"));
       const [suite_id, suite_version] = form.elements.suite.value.split("@");
-      if (kind === "policy") payload.evaluator = { suite_id, suite_version, case_id: form.elements.case_id.value };
+      if (kind === "policy") {
+        payload.evaluator = { suite_id, suite_version, case_id: form.elements.case_id.value };
+        if (form.elements.evaluator_version_id.value) payload.evaluator.evaluator_version_id = form.elements.evaluator_version_id.value;
+      }
       else Object.assign(payload, { suite_id, suite_version });
     }
     if (id) payload.revision = current.revision;
@@ -507,7 +513,7 @@ async function openOnlineEvaluation(id) {
   const refs = row.trace_refs.map((ref) => refLink(ref)).join(" ");
   const commands = [
     ["重新评分", "rescore", !["pending", "running"].includes(row.status)],
-    ["提交人工复核", "review", !row.review_id],
+    ["提交人工复核", "review", row.status === "completed" && !row.review_id],
     ["加入 Case 候选池", "case-candidate", row.status === "completed" && !row.candidate_id],
     ["取消评测", "cancel", row.status === "pending"],
   ];
@@ -516,7 +522,9 @@ async function openOnlineEvaluation(id) {
     ["评测判定", onLabel(row.quality || row.status)], ["证据状态", onLabel(row.evidence_status)],
   ]) + `<div class="toolbar online-detail-bar">${refs}${commands.filter((item) => item[2]).map(([name, command]) =>
     onBtn(name, "evaluation-" + command, id, "button secondary")).join("")}
-  </div>${row.review_id ? '<p class="panel-note">已进入人工复核队列</p>' : ""}
+  ${row.review_id && row.review_status !== "unavailable" ? onBtn(
+    row.review_status === "reviewed" ? "查看人工复核" : "前往 Evaluator 复核", "evaluation-open-review", row.review_id, "button secondary") : ""}
+  </div>
   ${row.candidate_id ? '<p class="panel-note">已加入 Case 候选池</p>' : ""}
   ${row.error ? '<p class="notice error">' + e(row.error) + '</p>' : ""}
   ${onlineTable("Rubric 结果", ["检查项", "判定", "原因", "证据"], (row.rubric_results || []).map((item) =>
@@ -579,7 +587,11 @@ async function onlineClick(event) {
             e(row.enabled ? "已启用" : "已停用"), onBtn("编辑", "edit-policy", row.id)])));
     } else if (action.startsWith("edit-")) await configEditor(action.slice(5), id);
     else if (action === "evaluation") await openOnlineEvaluation(id);
-    else if (action.startsWith("evaluation-")) {
+    else if (action === "evaluation-open-review") {
+      onlineDialog.close();
+      navigate("evaluator");
+      await evaluatorActivate.openOnlineReview(id);
+    } else if (action.startsWith("evaluation-")) {
       await api("/online-evaluations/" + id + "/" + action.slice(11), {}, crypto.randomUUID());
       await openOnlineEvaluation(id);
       await onlineRefresh();
