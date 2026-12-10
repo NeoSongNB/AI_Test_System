@@ -8,20 +8,25 @@ PREFIX = "/evaluator-center/"
 VERSION = re.compile(r"/versions/([a-f0-9]{32})(/publish)?")
 SUMMARY = re.compile(r"/rescores/([a-f0-9]{32})")
 CALIBRATION = re.compile(r"/calibration/results/([a-f0-9]{32})")
+ONLINE_REVIEW = re.compile(r"/online-reviews/([a-f0-9]{32})")
 
 
 def handles(resource):
     return resource.startswith(PREFIX)
 
 
-def route(backend, resource, query, handler):
+def route(backend, resource, query, handler, *, online=None):
     # Lazy import keeps this module usable without creating a cycle at dispatch.
-    from .api import parameters, read_body, request_key
+    from .api import page, parameters, read_body, request_key
+    from .service import paginate
     path = resource[len(PREFIX) - 1:]
-    center = EvaluatorCenter(backend)
+    center = EvaluatorCenter(backend, online)
     with backend.lock:
         backend.ensure_open()
         if handler.command == "GET":
+            if path == "/online-reviews" and online:
+                paging = page(parameters(query, ("offset", "limit")))
+                return 200, paginate(online.review_queue(), *paging)
             args = parameters(query, ("run_id",) if path == "/reviews" else ("status",) if path == "/versions" else ())
             if path == "/versions":
                 status = args.get("status")
@@ -40,6 +45,12 @@ def route(backend, resource, query, handler):
                 return 200, center.summary(match[1])
             if match := CALIBRATION.fullmatch(path):
                 return 200, center.calibration_result(match[1])
+            if online and (match := ONLINE_REVIEW.fullmatch(path)):
+                return 200, online.review_detail(match[1])
+        elif handler.command == "PATCH":
+            parameters(query)
+            if (match := VERSION.fullmatch(path)) and not match[2]:
+                return 200, center.edit(match[1], read_body(handler))
         elif handler.command == "POST":
             parameters(query)
             payload = read_body(handler)

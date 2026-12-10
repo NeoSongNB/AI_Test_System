@@ -4,7 +4,7 @@ This small local repository has an atomic JSON boundary; it does not mutate
 historic execution records or published standards.  Actual scoring delegates
 to the existing engine.
 """
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import combinations
 from uuid import uuid4
 
@@ -23,6 +23,12 @@ CATEGORIES = ("must_pass", "diagnostic", "high_risk")
 def clean_text(value, name, limit=512):
     if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
         raise invalid(f"{name} 须为 1–{limit} 字符的文本。")
+    return value.strip()
+
+
+def description_text(value):
+    if not isinstance(value, str) or len(value) > 4000:
+        raise invalid("description 须为不超过 4000 字符的文本。")
     return value.strip()
 
 
@@ -91,8 +97,9 @@ def agreement(pairs):
 
 
 class EvaluatorCenter:
-    def __init__(self, backend):
+    def __init__(self, backend, online=None):
         self.backend = backend
+        self.online = online
         self.path = backend.runs.parent / "evaluator-center.json"
 
     def load(self):
@@ -108,6 +115,8 @@ class EvaluatorCenter:
         return sorted(self.load()["versions"].values(), key=lambda row: row["created_at"], reverse=True)
 
     def version(self, version_id, data=None, published=False):
+        if not isinstance(version_id, str):
+            raise invalid("version_id 须为字符串。")
         data = self.load() if data is None else data
         version = data["versions"].get(version_id)
         if version is None:
@@ -116,15 +125,28 @@ class EvaluatorCenter:
             raise conflict("EVALUATOR_NOT_PUBLISHED", "请先发布评测器版本。")
         return version
 
+    def edit(self, version_id, payload):
+        fields(payload, (), ("title", "description", "rubrics"))
+        data = self.load()
+        version = self.version(version_id, data)
+        if version["status"] != "draft":
+            raise conflict("EVALUATOR_VERSION_FROZEN", "已发布的评测器版本不可编辑，请派生草稿。")
+        if "title" in payload:
+            version["title"] = clean_text(payload["title"], "title")
+        if "description" in payload:
+            version["description"] = description_text(payload["description"])
+        if "rubrics" in payload:
+            version["rubrics"] = rubrics(payload["rubrics"])
+        self.save(data)
+        return version
+
     def create(self, payload):
         fields(payload, ("evaluator_id", "title", "rubrics"), ("description", "parent_version_id"))
         identity = payload["evaluator_id"]
         if not identifier(identity):
             raise invalid("evaluator_id 须为有效标识符。")
         title = clean_text(payload["title"], "title")
-        description = payload.get("description", "")
-        if not isinstance(description, str) or len(description) > 4000:
-            raise invalid("description 须为不超过 4000 字符的文本。")
+        description = description_text(payload.get("description", ""))
         data = self.load()
         parent = payload.get("parent_version_id")
         if parent is not None:
@@ -134,7 +156,7 @@ class EvaluatorCenter:
         version_id = uuid4().hex
         version = {"version_id": version_id, "evaluator_id": identity,
                    "version": str(max((int(x["version"]) for x in rows), default=0) + 1),
-                   "title": title, "description": description.strip(), "parent_version_id": parent,
+                   "title": title, "description": description, "parent_version_id": parent,
                    "rubrics": rubrics(payload["rubrics"]), "status": "draft", "created_at": now(),
                    "published_at": None}
         data["versions"][version_id] = version
@@ -183,10 +205,32 @@ class EvaluatorCenter:
                 "automatic": {"status": check["status"], "reason": check.get("reason"),
                               "evidence_refs": check.get("evidence_refs", [])}}
 
+    def online_target(self, review_id, check_id):
+        if not self.online:
+            raise missing("在线复核")
+        if not isinstance(review_id, str) or not identifier(check_id):
+            raise invalid("复核及检查 ID 无效。")
+        row = self.online.review_detail(review_id)
+        if row["status"] != "completed":
+            raise conflict("ONLINE_NOT_FINISHED", "只有已完成的在线评测可以提交人工判定。")
+        check = next((check for check in row["rubric_results"] if check["check_id"] == check_id), None)
+        if check is None:
+            raise missing("检查结果")
+        return {**{name: row[name] for name in ("evaluation_id", "online_execution_id", "case_id", "trace_refs",
+                                               "evaluator_version", "evidence_snapshot_id")},
+                "online_review_id": review_id, "check_id": check_id,
+                "automatic": {"status": check["status"], "reason": check.get("reason"),
+                              "evidence_refs": check.get("evidence_refs", []),
+                              "trace_refs": check.get("trace_refs", [])}}
+
     def review(self, payload):
-        fields(payload, ("run_id", "case_id", "check_id", "reviewer", "status", "reason"),
-               ("repeat_index",))
-        target = self.target(payload)
+        common = ("check_id", "reviewer", "status", "reason")
+        if isinstance(payload, dict) and "online_review_id" in payload:
+            fields(payload, ("online_review_id", *common))
+            target = self.online_target(payload["online_review_id"], payload["check_id"])
+        else:
+            fields(payload, ("run_id", "case_id", *common), ("repeat_index",))
+            target = self.target(payload)
         reviewer = clean_text(payload["reviewer"], "reviewer", 120)
         status = result_status(payload["status"])
         reason = clean_text(payload["reason"], "reason", 4000)
@@ -205,8 +249,18 @@ class EvaluatorCenter:
 
     def reviews(self, run_id=None):
         return sorted((r for r in self.load()["reviews"].values()
-                       if run_id is None or r["target"]["run_id"] == run_id),
+                       if run_id is None or r["target"].get("run_id") == run_id),
                       key=lambda row: row["created_at"], reverse=True)
+
+    def reviewed_online_checks(self):
+        with self.backend.lock:
+            rows = self.load()["reviews"].values()
+        reviewed = defaultdict(set)
+        for row in rows:
+            target = row["target"]
+            if "online_review_id" in target:
+                reviewed[target["online_review_id"]].add(target["check_id"])
+        return reviewed
 
     def calibration_sample(self, payload):
         fields(payload, ("review_id", "kind", "confirmed_by"), ("note",))
@@ -249,21 +303,29 @@ class EvaluatorCenter:
             raise invalid("sample_ids 包含未知样本。")
         if len(selected) > 1000:
             raise invalid("单批最多校准 1000 个样本。")
-        records = {}
+        records, online_records = {}, {}
         rows = []
         for sample_id in dict.fromkeys(selected):
             sample = data["samples"][sample_id]
             target = sample["target"]
-            run_id, case_id, check_id, index = (target[k] for k in ("run_id", "case_id", "check_id", "repeat_index"))
+            case_id, check_id = target["case_id"], target["check_id"]
             definition = next((r["check"] for r in self.matching(version, case_id)
                                if r["check"]["check_id"] == check_id), None)
             if definition is None:
                 verdict, reason = "unknown", "此评测器版本没有对应检查项。"
             else:
-                case = self.case_snapshot(run_id, case_id)
-                if run_id not in records:
-                    records[run_id] = self.backend.records(run_id)["records"]
-                record = next((r for r in records[run_id] if r["case_id"] == case_id and r["repeat_index"] == index), None)
+                if online_id := target.get("online_review_id"):
+                    if online_id not in online_records:
+                        online_records[online_id] = self.online.review_detail(online_id)["evidence"] if self.online else {}
+                    frozen = online_records[online_id]
+                    case, record = {"expected": frozen.get("reference") or {}}, frozen.get("record")
+                else:
+                    run_id, index = target["run_id"], target["repeat_index"]
+                    case = self.case_snapshot(run_id, case_id)
+                    if run_id not in records:
+                        records[run_id] = self.backend.records(run_id)["records"]
+                    record = next((r for r in records[run_id]
+                                   if r["case_id"] == case_id and r["repeat_index"] == index), None)
                 if record is None:
                     verdict, reason = "unknown", "缺少原始执行记录。"
                 else:
@@ -362,7 +424,7 @@ class EvaluatorCenter:
                                                    if c["category"] == cat)) for cat in CATEGORIES}}
 
 
-def apply_to_suite(backend, suite, version_id):
+def apply_to_suite(backend, suite, version_id, *, allow_draft=False):
     """Return a separate scored suite and immutable evaluator metadata.
 
     The catalog and original Case version are not edited.  The caller can
@@ -370,7 +432,7 @@ def apply_to_suite(backend, suite, version_id):
     """
     if not isinstance(version_id, str):
         raise invalid("evaluator_version_id 须为字符串。")
-    version = EvaluatorCenter(backend).version(version_id, published=True)
+    version = EvaluatorCenter(backend).version(version_id, published=not allow_draft)
     definition = suite_definition(suite)
     original = {case["case_id"]: case for case in definition["cases"]}
     categories = {}
@@ -391,7 +453,7 @@ def apply_to_suite(backend, suite, version_id):
             inherit_metadata(original[case["case_id"]], case)
     enriched = {**suite, **normalized}
     snapshot = {"version_id": version["version_id"], "evaluator_id": version["evaluator_id"],
-                "version": version["version"], "snapshot_hash": version["snapshot_hash"],
+                "version": version["version"], "snapshot_hash": version.get("snapshot_hash") or fingerprint(version["rubrics"]),
                 "categories": categories, "rubrics": version["rubrics"]}
     enriched["evaluator_snapshot"] = snapshot
     enriched["scoring_snapshot"] = {**(suite.get("scoring_snapshot") or {}),
