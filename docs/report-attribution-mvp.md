@@ -16,7 +16,7 @@
 新报告的 `summary.task_metrics` 与归因页一致；归因页也可基于旧报告重算，不改旧报告。
 
 - `task_completion`: 仅提交记录或外部 HTTP 执行的结果维度。它代表配置的任务结果检查，并非独立验证的真实业务完成率。
-- `repeated_success`: 每个 k（1 到配置的 repeat_count）固定取同一 Case 第 1 到第 k 次运行。Pass@k 为至少一次通过；Pass^k 为全部通过。缺轮次的组标为未知；全部 NA 的组不适用。存在未知结果时，仅在已知结果足以逻辑确认通过/失败时判定。
+- `repeated_success`: 每个 k（1 到配置的 repeat_count）固定取同一 Case 第 1 到第 k 次运行。Pass@k 为至少一次通过；Pass^k 为全部通过。缺失轮次和证据不足记为未知。已观察到一次通过即可确认 Pass@k，已观察到一次失败即可判定 Pass^k 失败。其他结论仍需完整可判定的轮次，完整组数量单独统计。全部 NA 的完整组记为不适用。
 - 通过率分母为已判定（pass + fail）样本；可判定覆盖率分母再包含 unknown。NA 不进入两者分母。排除 fixture/mock/synthetic 等，不外推为生产可靠性。
 
 ## 接口（统一 /api/v1 前缀）

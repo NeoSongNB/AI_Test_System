@@ -43,12 +43,8 @@ def task_metrics(status, rows):
         any_pass, all_pass = [], []
         complete = 0
         for attempts in groups.values():
-            if any(index not in attempts for index in range(k)):
-                any_pass.append("unknown")
-                all_pass.append("unknown")
-                continue
-            complete += 1
-            values = [attempts[index] for index in range(k)]
+            complete += all(index in attempts for index in range(k))
+            values = [attempts.get(index, "unknown") for index in range(k)]
             if all(value == "na" for value in values):
                 any_pass.append("na")
                 all_pass.append("na")

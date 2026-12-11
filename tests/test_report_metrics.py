@@ -23,8 +23,17 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(metrics["task_completion"]["decidable_coverage"], 6 / 7)
         final = metrics["repeated_success"][-1]
         self.assertEqual(final["complete_groups"], 3)
-        self.assertEqual(final["pass_at_k"]["statuses"], {"pass": 2, "fail": 1, "unknown": 1, "na": 0})
+        self.assertEqual(final["pass_at_k"]["statuses"], {"pass": 3, "fail": 1, "unknown": 0, "na": 0})
         self.assertEqual(final["pass_power_k"]["statuses"], {"pass": 0, "fail": 2, "unknown": 2, "na": 0})
+
+    def test_missing_indices_preserve_provable_verdicts(self):
+        rows = [result("later-pass", 1, "pass"), result("later-fail", 1, "fail")]
+        first, second = task_metrics({"repeat_count": 2}, rows)["repeated_success"]
+        self.assertEqual(first["pass_at_k"]["statuses"]["unknown"], 2)
+        self.assertEqual(first["pass_power_k"]["statuses"]["unknown"], 2)
+        self.assertEqual(second["complete_groups"], 0)
+        self.assertEqual(second["pass_at_k"]["statuses"], {"pass": 1, "fail": 0, "unknown": 1, "na": 0})
+        self.assertEqual(second["pass_power_k"]["statuses"], {"pass": 0, "fail": 1, "unknown": 1, "na": 0})
 
     def test_fixture_has_no_observed_rate(self):
         metrics = task_metrics({"data_kind": "fixture"}, [result("a", 0, "pass", "fixture")])
