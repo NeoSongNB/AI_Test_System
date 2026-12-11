@@ -634,8 +634,13 @@ class OnlineCenter(OnlineOperations):
                 except Exception as exc:
                     LOGGER.error("Online %s failed: %s", task.__name__, type(exc).__name__)
             if when >= next_cleanup:
-                self.cleanup(when)
-                next_cleanup = when + 3600
+                try:
+                    self.cleanup(when)
+                except Exception as exc:
+                    LOGGER.error("Online cleanup failed: %s", type(exc).__name__)
+                    next_cleanup = when + 60
+                else:
+                    next_cleanup = when + 3600
             self.stop.wait(5)
 
     def worker_loop(self):

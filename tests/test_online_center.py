@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from importlib.util import find_spec
 import json
+from sqlite3 import OperationalError
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -163,6 +164,24 @@ class OnlineCoreTests(unittest.TestCase):
             self.assertFalse(self.center.capacity(db, self.policy, self.when))
         self.center.work_one()
         self.assertEqual(self.center.evaluation(repeat)["evaluator_version"], result["evaluator_version"])
+
+    def test_scheduler_keeps_sampling_if_cleanup_fails(self):
+        moments = [self.when, self.when + 5, self.when + 60]
+        with (
+            patch.object(self.center, "stop") as stop,
+            patch.object(self.center, "sample") as sample,
+            patch.object(self.center, "check_rules") as check_rules,
+            patch.object(self.center, "run_patrols") as run_patrols,
+            patch.object(self.center, "cleanup", side_effect=[OperationalError("database busy"), None]) as cleanup,
+            patch("project_b.online_service.now_seconds", side_effect=moments),
+            self.assertLogs("project_b.online_service", level="ERROR") as logs,
+        ):
+            stop.is_set.side_effect = [False, False, False, True]
+            self.center.schedule_loop()
+        for task in (sample, check_rules, run_patrols):
+            self.assertEqual([call.args[0] for call in task.call_args_list], moments)
+        self.assertEqual([call.args[0] for call in cleanup.call_args_list], [moments[0], moments[2]])
+        self.assertIn("Online cleanup failed: OperationalError", logs.output[0])
 
     def test_retry_timeout_and_restart_recovery(self):
         identity = self.enqueue()
