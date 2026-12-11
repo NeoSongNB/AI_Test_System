@@ -697,6 +697,12 @@ try {
   await stop(workbench.child);
   const restarted = await start("examples/seven_dimensions/server.py",
     ["--port", new URL(workbench.url).port, "--project-b-data", dataRoot], traceEnv);
+  await show(restarted.url + "/#workbench?run_id=" + syncRun);
+  await waitFor(() => evaluate("state.report?.run_id === " + JSON.stringify(syncRun)), "shared link to an older Run");
+  await evaluate("location.hash = " + JSON.stringify("#workbench?run_id=" + centerRun));
+  await waitFor(() => evaluate("state.report?.run_id === " + JSON.stringify(centerRun)), "linked Run in another Suite");
+  await evaluate("history.back()");
+  await waitFor(() => evaluate("state.report?.run_id === " + JSON.stringify(syncRun)), "browser back to linked Run");
   await show(restarted.url + "/#history");
   await change("#suite-select", "shopping-project10@1");
   for (const id of [syncRun, asyncRun, centerRun]) {

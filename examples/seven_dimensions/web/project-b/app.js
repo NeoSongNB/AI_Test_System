@@ -162,6 +162,7 @@ async function action(work, options = {}) {
 
 function navigate(view) {
   state.view = view;
+  lastRunRoute = null;
   if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
   renderNavigation();
 }
@@ -258,7 +259,7 @@ async function selectSuite(suite, loadLatest = true) {
 
 async function loadInitial() {
   try {
-    await Promise.all([reloadCatalog(), loadAgents()]);
+    await Promise.all([reloadCatalog(state.suite, !linkedRun()), loadAgents()]);
     if (!state.suites.length) await loadHistory();
     statusConnection("online", "本地服务已连接");
   } catch (error) {
@@ -1217,12 +1218,12 @@ async function listAll(path, filters = {}) {
   }
 }
 
-async function reloadCatalog(preferred = state.suite) {
+async function reloadCatalog(preferred = state.suite, loadLatest = true) {
   const [suites, cases] = await Promise.all([listAll("/suites"), listAll("/cases")]);
   state.suites = suites;
   state.catalogCases = cases;
   const selected = state.suites.find((suite) => preferred && suiteKey(suite) === suiteKey(preferred)) || state.suites[0];
-  if (selected) await selectSuite(selected);
+  if (selected) await selectSuite(selected, loadLatest);
   else Object.assign(state, { suite: null, cases: [], run: null, report: null, detail: null,
     runs: [], active: null, versions: null, version: null, comparison: null });
 }
@@ -1658,6 +1659,26 @@ $("run-form").addEventListener("submit", (event) => {
   }, { target: "run-error", retry: true });
 });
 
+function linkedRun() {
+  const [view, search] = location.hash.slice(1).split("?");
+  return view === "workbench" ? new URLSearchParams(search).get("run_id") : null;
+}
+
+let lastRunRoute = null;
+
+function openLinkedRun() {
+  if (state.busy) return;
+  const runId = linkedRun();
+  if (runId === lastRunRoute) return;
+  lastRunRoute = runId;
+  if (!runId || state.run?.run_id === runId) return;
+  void action(async () => {
+    await viewRun(runId);
+    state.comparison = null;
+    await compareCandidate();
+  }, { progress: "正在读取运行…", retry: true });
+}
+
 function fromHash() {
   const view = location.hash.slice(1).split("?")[0];
   if (Object.hasOwn(views, view)) state.view = view;
@@ -1667,6 +1688,7 @@ function fromHash() {
   if (view === "agents" && params.has("agent_id") && state.agents.some((row) => row.agent_id === params.get("agent_id"))) {
     openAgentEditor(params.get("agent_id"));
   }
+  openLinkedRun();
 }
 
 for (const dialog of document.querySelectorAll("dialog")) {
@@ -1676,6 +1698,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
 }
 window.addEventListener("hashchange", fromHash);
 window.addEventListener("popstate", fromHash);
+window.addEventListener("project-b-ready", openLinkedRun);
 window.addEventListener("DOMContentLoaded", async () => {
   state.view = Object.hasOwn(views, location.hash.slice(1).split("?")[0]) ? location.hash.slice(1).split("?")[0] : "workbench";
   await action(loadInitial, { retry: true });
