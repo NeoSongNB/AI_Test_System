@@ -149,7 +149,7 @@ scoring 是以 case_id 为键的对象，每项可替换 expected、checks、rub
 | POST | /online-executions/import/validate、/online-executions/import | 验证或保存真实 ExecutionRecord。提交 agent_id、agent_version、record_id、confirmed_real、record，可选 task_type、outcome_verified、reference 和 business_context。 |
 | GET | /online-evaluations、/online-evaluations/summary、/online-evaluations/{id} | 评测列表、样本统计、冻结证据及 Rubric 结果。筛选包含时间、Agent、版本、环境、状态、任务类型、策略和来源。 |
 | GET / POST / PATCH | /sampling-policies、/sampling-policies/{id} | 创建或修改策略。evaluator 引用已发布 suite_id、suite_version 和 case_id，服务器保存规则快照。 |
-| POST | /online-evaluations/{id}/rescore、/review、/case-candidate、/cancel | 新建重评分、创建待复核任务、加入候选池或取消等待中的评分。 |
+| POST | /online-evaluations/{id}/rescore、/review、/case-candidate、/cancel | 新建重评分、创建待复核任务、加入候选池或取消等待中的评分。重评分默认使用原策略版本，可传正整数 `policy_revision` 选择同一策略下相同 Agent、测试集及 Case 的其他版本。新评测引用原证据快照，并保留来源评测。 |
 | GET / POST / PATCH | /patrol-plans、/patrol-plans/{id} | 配置本地授权测试环境、Agent 配置版本、已发布评测集、周期和通过率阈值。 |
 | POST / GET | /patrol-plans/{id}/run、/patrol-plans/{id}/executions | 触发独立 Run 和查询历史状态、Run ID、报告 URL。 |
 

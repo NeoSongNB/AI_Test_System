@@ -25,6 +25,7 @@ from project_b.checks import EVALUATOR_VERSION
 from project_b.online_metrics import health, now_seconds, timestamp, trace_stats
 from project_b.online_service import COLLECTION_IDLE_SECONDS, OnlineCenter, policy_matches, scoring, snapshot
 from project_b.service import Backend, fingerprint
+from project_b.store import ApiError
 from sdk.python.src.project_b_agent_sdk import Client
 from test_phase1 import api
 
@@ -164,6 +165,35 @@ class OnlineCoreTests(unittest.TestCase):
             self.assertFalse(self.center.capacity(db, self.policy, self.when))
         self.center.work_one()
         self.assertEqual(self.center.evaluation(repeat)["evaluator_version"], result["evaluator_version"])
+
+    def test_rescore_with_selected_policy_keeps_evidence_and_original_verdict(self):
+        identity = self.enqueue()
+        self.assertTrue(self.center.work_one())
+        original = self.center.evaluation(identity)
+        revised = {**self.policy, "revision": 2, "evaluator": {**self.policy["evaluator"],
+                   "version": "revised", "checks": [check(expected="实际回答")]}}
+        incompatible = {**revised, "revision": 3, "agent_id": "some-other-agent"}
+        with self.center.store.connect(write=True) as db:
+            db.execute("INSERT INTO configurations VALUES (?,?,?,?)",
+                       ("policy", revised["id"], 2, json.dumps(revised)))
+        self.assertEqual(self.center.evaluation(identity)["rescore_policy_revision"], 2)
+        with self.center.store.connect(write=True) as db:
+            db.execute("INSERT INTO configurations VALUES (?,?,?,?)",
+                       ("policy", incompatible["id"], 3, json.dumps(incompatible)))
+        self.assertNotIn("rescore_policy_revision", self.center.evaluation(identity))
+        with self.assertRaises(ApiError) as error:
+            self.center.change_evaluation(identity, "rescore", "other-agent", {"policy_revision": 3})
+        self.assertEqual(error.exception.body["error"]["code"], "RESCORE_SCOPE_CHANGED")
+        request = {"policy_revision": 2}
+        response = self.center.change_evaluation(identity, "rescore", "new-policy", request)
+        self.assertEqual(response, self.center.change_evaluation(identity, "rescore", "new-policy", request))
+        self.assertTrue(self.center.work_one())
+        child = self.center.evaluation(response[1]["evaluation_id"])
+        self.assertEqual((child["quality"], child["policy_revision"], child["evaluator_version"]),
+                         ("pass", 2, "revised"))
+        self.assertEqual((child["parent_id"], child["evidence_snapshot_id"]),
+                         (identity, original["evidence_snapshot_id"]))
+        self.assertEqual(self.center.evaluation(identity)["quality"], "fail")
 
     def test_scheduler_keeps_sampling_if_cleanup_fails(self):
         moments = [self.when, self.when + 5, self.when + 60]

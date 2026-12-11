@@ -522,6 +522,10 @@ async function openOnlineEvaluation(id) {
     ["评测判定", onLabel(row.quality || row.status)], ["证据状态", onLabel(row.evidence_status)],
   ]) + `<div class="toolbar online-detail-bar">${refs}${commands.filter((item) => item[2]).map(([name, command]) =>
     onBtn(name, "evaluation-" + command, id, "button secondary")).join("")}
+  ${row.rescore_policy_revision ? `<button type="button" class="button secondary"
+    data-online-action="evaluation-rescore-policy" data-id="${e(id)}" data-revision="${row.rescore_policy_revision}">
+    用策略 v${row.rescore_policy_revision} 重新评分</button>` : ""}
+  ${row.parent_id ? onBtn("查看原评测", "evaluation", row.parent_id, "button secondary") : ""}
   ${row.review_id && row.review_status !== "unavailable" ? onBtn(
     row.review_status === "reviewed" ? "查看人工复核" : "前往 Evaluator 复核", "evaluation-open-review", row.review_id, "button secondary") : ""}
   </div>
@@ -530,7 +534,8 @@ async function openOnlineEvaluation(id) {
   ${onlineTable("Rubric 结果", ["检查项", "判定", "原因", "证据"], (row.rubric_results || []).map((item) =>
     [e(item.check_id), onBadge(item.status), e(item.reason), (item.trace_refs || []).map((ref) => refLink(ref)).join(" ")]))}
   <details class="online-json"><summary>证据快照与版本</summary><pre>${e(JSON.stringify({
-    evaluator_version: row.evaluator_version, evidence_snapshot_id: row.evidence_snapshot_id, ...row.evidence,
+    policy_revision: row.policy_revision, evaluator_version: row.evaluator_version,
+    evidence_snapshot_id: row.evidence_snapshot_id, ...row.evidence,
   }, null, 2))}</pre></details>`);
 }
 
@@ -591,6 +596,11 @@ async function onlineClick(event) {
       onlineDialog.close();
       navigate("evaluator");
       await evaluatorActivate.openOnlineReview(id);
+    } else if (action === "evaluation-rescore-policy") {
+      const result = await api("/online-evaluations/" + id + "/rescore",
+        { policy_revision: Number(button.dataset.revision) }, crypto.randomUUID());
+      await openOnlineEvaluation(result.evaluation_id);
+      await onlineRefresh();
     } else if (action.startsWith("evaluation-")) {
       await api("/online-evaluations/" + id + "/" + action.slice(11), {}, crypto.randomUUID());
       await openOnlineEvaluation(id);

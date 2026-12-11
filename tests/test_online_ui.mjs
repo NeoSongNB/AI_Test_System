@@ -173,6 +173,31 @@ try {
   await waitFor(async () => (await text("#eval-calibration-result"))?.includes("人机一致率 100%"), "online evidence calibration");
   await screenshot("evaluator-calibration");
 
+  const policies = await read("/sampling-policies");
+  const policy = policies.items.find(row => row.id === evaluation.policy_id);
+  const updatedPolicy = await fetch(base + "/api/v1/sampling-policies/" + policy.id, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+    body: JSON.stringify({
+      revision: policy.revision, enabled: false,
+      evaluator: { suite_id: policy.evaluator.suite_id, suite_version: policy.evaluator.suite_version,
+        case_id: policy.evaluator.case_id, evaluator_version_id: draft.version_id },
+    }),
+  });
+  assert.equal(updatedPolicy.status, 200);
+  await click('[data-view="online"]');
+  await click(action("evaluation", fixture.evaluation_id));
+  await click(action("evaluation-rescore-policy", fixture.evaluation_id));
+  const rescored = await waitFor(async () => (await read("/online-evaluations")).items.find(
+    row => row.parent_id === fixture.evaluation_id && row.status === "completed"), "online rescore with updated policy");
+  assert.equal(rescored.quality, "pass");
+  assert.equal(rescored.evidence_snapshot_id, evaluation.evidence_snapshot_id);
+  assert.equal(rescored.policy_revision, policy.revision + 1);
+  await click(action("evaluation", fixture.evaluation_id));
+  await waitFor(async () => (await text("#online-dialog-content"))?.includes("shopping-quality"), "original evaluation reopened");
+  assert.equal((await read("/online-evaluations/" + fixture.evaluation_id)).quality, "fail");
+  await click(action("modal-close"));
+
   await click('[data-view="catalog"]');
   await click('[data-center-tab="mining"]');
   const candidatePath = "/case-center/candidates/" + evaluation.candidate_id;
@@ -243,6 +268,7 @@ try {
   const summary = { evaluation_id: fixture.evaluation_id, candidate_id: evaluation.candidate_id,
     candidate_approved: true, alert_id: toolAlert.alert_id, patrol_run_id: patrol.run_id, sdk_online_trace_count: 2,
     review_id: review, evaluator_version_id: draft.version_id, online_review_calibrated: true,
+    rescored_evaluation_id: rescored.evaluation_id, same_rescore_evidence: true,
     restart_verified: true, viewport: bounds };
   await writeFile(join(output, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   console.log(JSON.stringify(summary));

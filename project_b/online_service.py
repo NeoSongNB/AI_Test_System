@@ -128,6 +128,13 @@ def policy_matches(row, policy):
     return True
 
 
+def same_rescore_scope(original, proposed):
+    return original.get("agent_id") == proposed.get("agent_id") and all(
+        original["evaluator"].get(field) == proposed["evaluator"].get(field)
+        for field in ("suite_id", "case_id")
+    )
+
+
 def scoring(frozen, evaluator, policy):
     if evaluator["engine_version"] != EVALUATOR_VERSION:
         raise ValueError("Evaluator runtime version unavailable")
@@ -423,7 +430,10 @@ class OnlineCenter(OnlineOperations):
                 "review_status": status, "review_check_ids": checks, "reviewed_check_ids": sorted(reviewed)}
 
     def change_evaluation(self, identity, action, key, payload):
-        fields(payload, (), ("reason",) if action == "review" else ())
+        optional = {"review": ("reason",), "rescore": ("policy_revision",)}
+        fields(payload, (), optional.get(action, ()))
+        if "policy_revision" in payload and (type(payload["policy_revision"]) is not int or payload["policy_revision"] < 1):
+            raise invalid("policy_revision 须为正整数。")
         namespace = "evaluation:" + identity + ":" + action
         digest = fingerprint(payload)
         with self.store.connect(write=True) as db:
@@ -446,6 +456,12 @@ class OnlineCenter(OnlineOperations):
                 if job["state"] not in {"completed", "failed", "cancelled"}:
                     raise conflict("ONLINE_NOT_FINISHED", "等当前评测结束后再重评分。")
                 policy = self.store.config(db, "policy", job["policy_id"], job["policy_revision"])
+                revision = payload.get("policy_revision", job["policy_revision"])
+                if revision != job["policy_revision"]:
+                    proposed = self.store.config(db, "policy", job["policy_id"], revision)
+                    if not same_rescore_scope(policy, proposed):
+                        raise conflict("RESCORE_SCOPE_CHANGED", "重评分须使用同一个 Agent、测试集和 Case。")
+                    policy = proposed
                 if not self.capacity(db, policy, when):
                     raise ApiError(429, "ONLINE_QUOTA", "评测资源额度已满。")
                 new = self.enqueue(db, policy, json.loads(job["snapshot"]), when, parent=identity)
@@ -536,6 +552,12 @@ class OnlineCenter(OnlineOperations):
             job = self.store.evaluation(db, identity)
             row = self.evaluation_view(job, detail=True)
             review = db.execute("SELECT reason FROM reviews WHERE id=?", (job["review_id"],)).fetchone() if job["review_id"] else None
+            if job["state"] in {"completed", "failed", "cancelled"}:
+                latest = self.store.config(db, "policy", job["policy_id"])
+                if latest["revision"] != job["policy_revision"]:
+                    original = self.store.config(db, "policy", job["policy_id"], job["policy_revision"])
+                    if same_rescore_scope(original, latest):
+                        row["rescore_policy_revision"] = latest["revision"]
         if review:
             reviewed = EvaluatorCenter(self.backend).reviewed_online_checks().get(job["review_id"], set())
             row["review_status"], _ = self.review_progress(job["state"], review["reason"],
