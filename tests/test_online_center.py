@@ -22,7 +22,7 @@ from examples.mock_agents.shopping_agent_server import create_mock
 from examples.seven_dimensions.server import create_server
 from project_b.checks import EVALUATOR_VERSION
 from project_b.online_metrics import health, now_seconds, timestamp, trace_stats
-from project_b.online_service import OnlineCenter, policy_matches, scoring, snapshot
+from project_b.online_service import COLLECTION_IDLE_SECONDS, OnlineCenter, policy_matches, scoring, snapshot
 from project_b.service import Backend, fingerprint
 from sdk.python.src.project_b_agent_sdk import Client
 from test_phase1 import api
@@ -114,6 +114,26 @@ class OnlineCoreTests(unittest.TestCase):
         self.assertNotEqual(a["online_execution_id"], trace_stats(trace(task_id=None))["online_execution_id"])
         self.assertFalse(policy_matches(a, {"filters": {"min_tokens": 20}}))
         self.assertTrue(policy_matches(a, {"filters": {"versions": ["1"], "min_tokens": 12, "status": "ok"}}))
+
+    def test_abandoned_sdk_trace_can_be_sampled_without_guessing_outcome(self):
+        unfinished = {**trace(), "collection_status": "collecting", "execution_status": None,
+                      "updated_at": timestamp(self.when - 30), "end_time": None, "received_end_at": None}
+        policy = {**self.policy, "agent_id": AGENT, "enabled": True, "mode": "anomaly",
+                  "ratio": 1, "lookback_hours": 1}
+        with self.center.store.connect(write=True) as db:
+            db.execute("UPDATE configurations SET body=? WHERE kind='policy'", (json.dumps(policy),))
+        window = {"end": timestamp(self.when + COLLECTION_IDLE_SECONDS + 2)}
+        with patch("project_b.online_service.read_traces", return_value=[unfinished]):
+            self.center.sample(self.when + COLLECTION_IDLE_SECONDS - 31)
+            self.assertEqual(self.center.evaluations(window)[1], 0)
+            self.center.sample(self.when + COLLECTION_IDLE_SECONDS)
+            self.center.sample(self.when + COLLECTION_IDLE_SECONDS + 1)
+        self.assertTrue(self.center.work_one())
+        rows, total = self.center.evaluations(window)
+        self.assertEqual(total, 1)
+        detail = self.center.evaluation(rows[0]["evaluation_id"])
+        self.assertEqual((detail["quality"], detail["evidence_status"]), ("unknown", "partial"))
+        self.assertIsNone(detail["execution_status"])
 
     def test_missing_evidence_is_unknown_and_no_judge(self):
         frozen = self.make_snapshot(trace())

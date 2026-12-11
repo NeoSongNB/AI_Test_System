@@ -27,6 +27,7 @@ PRIVATE_FIELDS = re.compile(r"^(?:password|authorization|apikey|cookie|setcookie
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
 MAX_PENDING = 1000
+COLLECTION_IDLE_SECONDS = 300
 EVALUATION_STATES = ("pending", "running", "completed", "failed", "cancelled")
 
 
@@ -269,10 +270,14 @@ class OnlineCenter(OnlineOperations):
             baseline = percentile(durations, .95) if len(durations) >= 20 else None
             for identity, rows, original in groups:
                 matching = [row for row in rows if policy_matches(row, policy)]
-                if not matching or any(row["collection_status"] == "collecting" for row in rows):
+                if not matching or any(
+                    row["collection_status"] == "collecting"
+                    and when - epoch(trace.get("updated_at") or trace["created_at"]) < COLLECTION_IDLE_SECONDS
+                    for row, trace in zip(rows, original)
+                ):
                     continue
                 anomalies = [row for row in matching if row["status"] in {"error", "timeout", "cancelled"}
-                             or row["collection_status"] == "partial"
+                             or row["collection_status"] in {"partial", "collecting"}
                              or (baseline is not None and row["duration"] is not None and row["duration"] > baseline)]
                 if policy["mode"] == "anomaly" and not anomalies:
                     continue
