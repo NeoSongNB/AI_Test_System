@@ -125,8 +125,9 @@ async function loadTraceDetail(params, serial) {
     Object.assign(projection, { key: identity, trace, spans: spans.items });
   }
   if (!projection.trace) return;
-  const span = projection.spans.find(row => row.span_id === params.span_id && (!params.source || row.source === params.source))
-    || projection.spans[0];
+  const matches = params.span_id ? projection.spans.filter(row => row.span_id === params.span_id &&
+    (!params.source || row.source === params.source)) : [];
+  const span = params.span_id ? (matches.length === 1 ? matches[0] : null) : projection.spans[0];
   if (params.field_path) {
     const field = params.field_path.split(/[.\[]/, 1)[0];
     projection.tab = Object.hasOwn(traceTabs, field) ? field : "json";
@@ -136,7 +137,9 @@ async function loadTraceDetail(params, serial) {
   renderTraceHeader(projection.trace, snapshot);
   renderTraceSpans();
   $("trace-detail").hidden = false;
-  if (params.span_id && span?.span_id !== params.span_id) traceError(new RequestError("此证据版本中没有指定 Span。"));
+  if (params.span_id && !span) {
+    traceError(new RequestError(matches.length ? "此 Span ID 对应多个来源，请指定来源。" : "此证据版本中没有指定 Span。"));
+  }
   await selectTraceSpan(span, serial);
 }
 

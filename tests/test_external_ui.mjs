@@ -539,6 +539,16 @@ async function verifyRealTrace(workbench, demoPort) {
   const original = await evaluate("document.querySelector('#trace-selected-name').textContent");
   await call("Page.reload");
   await waitFor(async () => (await readText("#trace-selected-name")) === original, "refreshed Span location");
+  const firstSpan = await evaluate("projection.spans[0]");
+  const badSpanLink = new URLSearchParams(new URL(url).hash.split("?")[1]);
+  badSpanLink.set("span_id", firstSpan.span_id);
+  badSpanLink.set("source", firstSpan.source === "sdk" ? "import" : "sdk");
+  await evaluate("location.hash = " + JSON.stringify("#trace?" + badSpanLink));
+  await waitFor(() => visible("#trace-error"), "wrong Span source is shown as missing");
+  assert.equal(await evaluate("projection.span"), null);
+  assert.equal(await evaluate("document.querySelector('[data-trace-span][aria-pressed=true]') !== null"), false);
+  await evaluate("location.hash = " + JSON.stringify(new URL(url).hash));
+  await waitFor(async () => (await readText("#trace-selected-name")) === original, "restore the valid Span link");
   await click('[data-trace-view-mode="timeline"]');
   assert.equal(await evaluate("document.querySelectorAll('.trace-waterfall').length"), 4);
   const bars = await evaluate("Object.fromEntries([...document.querySelectorAll('.trace-waterfall i')].map(el=>[el.closest('button').querySelector('strong').textContent,[parseFloat(el.style.getPropertyValue('--left')),parseFloat(el.style.getPropertyValue('--width'))]]))");
