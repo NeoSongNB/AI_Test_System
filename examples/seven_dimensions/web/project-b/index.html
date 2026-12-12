@@ -134,6 +134,7 @@
                   </div>
                 </div>
                 <p id="run-progress" class="panel-note" role="status" hidden></p>
+                <button class="text-button" type="button" id="run-cancel" hidden>取消排队运行</button>
                 <div id="summary" class="summary-strip" hidden></div>
                 <details class="dimensions" id="agent-evidence" hidden>
                   <summary>Agent 执行与证据覆盖</summary>
@@ -239,7 +240,7 @@
               <div><h2>套题运行记录</h2><p id="history-count"></p></div>
               <label class="filter">状态 <select id="history-filter">
                 <option value="">全部</option><option value="completed">已完成</option><option value="failed">执行失败</option>
-                <option value="running">运行中</option><option value="queued">待执行</option>
+                <option value="running">运行中</option><option value="queued">待执行</option><option value="cancelled">已取消</option>
               </select></label>
             </div>
             <div class="table-scroll">

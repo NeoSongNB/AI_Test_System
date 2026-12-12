@@ -7,7 +7,7 @@ const pageSize = 15;
 const labels = {
   pass: "通过", fail: "失败", unknown: "证据不足", na: "不适用",
   pending: "待评测", disabled: "已停用",
-  queued: "待执行", running: "运行中", completed: "已完成", failed: "执行失败",
+  queued: "待执行", running: "运行中", completed: "已完成", failed: "执行失败", cancelled: "已取消",
   active: "已生效", candidate: "候选", archived: "已归档", inconclusive: "无法确认",
   external_http: "外部 Agent HTTP", sync_http: "同步 HTTP", async_http: "异步 HTTP",
   records: "执行记录", fixture: "Fixture", rescore: "重新评分", live: "在线", offline: "离线", mock: "模拟",
@@ -43,7 +43,7 @@ const checkStatuses = ["pass", "fail", "unknown", "na"];
 const state = {
   view: "workbench", suites: [], suite: null, cases: [], active: null, candidate: null, candidates: [],
   runs: [], history: null, versions: null, version: null, historyOffset: 0, versionOffset: 0,
-  report: null, run: null, detail: null, comparison: null, busy: false,
+  report: null, run: null, detail: null, comparison: null, busy: false, cancellingRun: false,
   catalogCases: [], editor: null, runForm: null,
   agents: [], agentEditor: null, selectedAgent: null, agentVersions: new Map(),
   teaching: null, activation: null, imported: null, importVersion: null, submitRun: null,
@@ -324,6 +324,9 @@ function renderResults() {
     $("report-link").href = `${prefix}/runs/${escId(report.run_id)}/report?format=html`;
   }
   renderRunProgress(run);
+  const cancelButton = $("run-cancel");
+  cancelButton.hidden = run?.status !== "queued";
+  cancelButton.disabled = state.cancellingRun;
   renderAgentEvidence(report);
   $("summary").hidden = !report;
   $("dimension-panel").hidden = !report?.summary?.dimensions;
@@ -358,10 +361,10 @@ function renderResults() {
         data-id="${e(item.case_id)}">${row ? "查看七维" : "查看标准"}<span class="sr-only"> · ${e(item.title)}</span></button></td>
     </tr>`;
   }).join("") || `<tr><td class="empty-cell" colspan="4">导入套题后可查看用例和评分标准。</td></tr>`;
-  $("results-note").hidden = !!report || !state.suite;
-  $("results-note").textContent = run?.status === "failed"
-    ? run.error?.message || "这次运行失败。"
-    : "完成评测后，可查看各检查项的判定与证据。";
+  $("results-note").hidden = !!report || (!state.suite && !run);
+  $("results-note").textContent = run?.status === "cancelled" ? "这次排队运行已取消。"
+    : run?.status === "failed" ? run.error?.message || "这次运行失败。"
+      : "完成评测后，可查看各检查项的判定与证据。";
 }
 
 function resolveReference(row, reference) {
@@ -962,6 +965,7 @@ async function followRun(job) {
   if (!terminalRun(status)) throw new RequestError("运行尚未完成。重试可继续查询同一次运行。");
   await viewRun(job.run_id);
   if (state.suite) await Promise.all([loadRuns(), loadRules()]);
+  if (status.status === "cancelled") return;
   if (status.status !== "completed") throw new RequestError(status.error?.message || "运行执行失败。");
   await compareCandidate();
 }
@@ -1447,6 +1451,27 @@ function renderRunProgress(run) {
   const cases = run.total_suite_cases ? `${run.total_suite_cases} 道用例 · ` : "";
   element.textContent = `${run.agent?.name || label(run.mode)} · ${label(run.status)} · ${cases}${counts} · ${elapsed} 秒${current}`;
 }
+
+$("run-cancel").addEventListener("click", async () => {
+  const run = state.run;
+  if (run?.status !== "queued" || state.cancellingRun) return;
+  state.cancellingRun = true;
+  $("run-cancel").disabled = true;
+  try {
+    const cancelled = await api("/runs/" + escId(run.run_id) + "/cancel", {});
+    if (state.run?.run_id === run.run_id) {
+      state.run = cancelled;
+      renderResults();
+    }
+    await loadHistory();
+    renderHistory();
+  } catch (error) {
+    showError(error);
+  } finally {
+    state.cancellingRun = false;
+    $("run-cancel").disabled = false;
+  }
+});
 
 function renderAgentEvidence(report) {
   $("agent-evidence").hidden = !report?.agent;
