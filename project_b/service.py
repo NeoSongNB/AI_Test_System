@@ -28,7 +28,7 @@ from .trace_store import TraceStore
 
 
 LOGGER = logging.getLogger(__name__)
-RUN_STATES = ("queued", "running", "completed", "failed")
+RUN_STATES = ("queued", "running", "completed", "failed", "cancelled")
 RULE_STATES = ("candidate", "active", "archived")
 RECORD_MODE = "records"
 RUN_MODES = (RECORD_MODE, "fixture", EXTERNAL_MODE, "rescore", "live", "offline", "mock")
@@ -365,6 +365,22 @@ class Backend:
         self.contexts[run_id] = (suite, records, judge, agent)
         self.condition.notify_all()
         return receipt["status"], receipt["body"]
+
+    def cancel_run(self, run_id):
+        with self.lock:
+            self.ensure_open()
+            path = run_dir(self.runs, run_id) / "status.json"
+            status = read_json(path)
+            if status["status"] == "cancelled":
+                return 200, public_status(status)
+            if status["status"] != "queued" or status["started_at"] is not None:
+                raise conflict("RUN_NOT_QUEUED", "只有尚未开始的排队运行可以取消。")
+            status.update(status="cancelled", finished_at=now())
+            progress(status)
+            event(status, "run.cancelled")
+            write_json(path, status)
+            self.contexts.pop(run_id, None)
+            return 200, public_status(status)
 
     def rescore(self, run_id, payload, key, *, allow_draft_evaluator=False):
         digest = fingerprint({"source_run_id": run_id, "body": payload})

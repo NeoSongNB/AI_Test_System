@@ -156,6 +156,38 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(status["error"]["code"], "INVALID_REQUEST")
         self.assertRegex(status["request_id"], "^[a-f0-9]{32}$")
 
+    def test_cancel_unclaimed_run_is_durable_and_emits_one_terminal_event(self):
+        payload = self.submission()
+        claim = service.RunQueue.claim
+        with patch.object(service.RunQueue, "claim", return_value=None):
+            queued = self.post("/runs", payload, "cancel-test")
+            run_id = queued["run_id"]
+            path = f"/runs/{run_id}"
+            self.assertEqual(self.get(path)["status"], "queued")
+            cancelled = self.post(path + "/cancel", {}, None, expected=200)
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertIsNone(cancelled["started_at"])
+            self.assertIsNotNone(cancelled["finished_at"])
+            self.assertEqual(cancelled["progress"]["queued"], 0)
+            self.assertEqual(self.post(path + "/cancel", {}, None, expected=200), cancelled)
+            self.assertEqual(self.get("/runs?status=cancelled")["items"][0]["run_id"], run_id)
+            backend = self.server.project_b
+            with backend.lock:
+                self.assertNotIn(run_id, backend.contexts)
+                self.assertIsNone(claim(backend.jobs))
+            running = self.post("/runs", payload, "cancel-too-late")["run_id"]
+            with backend.lock:
+                self.assertEqual(claim(backend.jobs)[1]["run_id"], running)
+            error = self.post(f"/runs/{running}/cancel", {}, None, expected=409)
+            self.assertEqual(error["error"]["code"], "RUN_NOT_QUEUED")
+
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.get(path), cancelled)
+        self.assertEqual(self.post("/runs", payload, "cancel-test"), queued)
+        events = self.get(path + "/events?after=1").decode()
+        self.assertEqual(events.count("event: run.cancelled"), 1)
+
     def test_run_and_activation_end_to_end(self):
         baseline, version = self.baseline_and_candidate()
         candidate = self.wait(self.post("/runs", self.submission(version), "candidate-run")["run_id"])

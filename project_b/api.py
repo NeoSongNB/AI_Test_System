@@ -12,7 +12,7 @@ from .case_center import REVIEW_STATES, SOURCES
 from .case_generation import generate
 from .data import CASE_TYPES, SCOPES, normalize_case, version_id
 from .service import RULE_STATES, RUN_MODES, RUN_STATES, paginate
-from .store import ApiError, conflict, invalid, missing
+from .store import ApiError, conflict, fields, invalid, missing
 from . import trace_api
 
 
@@ -20,7 +20,7 @@ MAX_BODY_BYTES = 1024 * 1024
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SUITE_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/cases(?:/([^/]+)/spec)?")
 SUITE_PREVIEW_PATH = re.compile(r"/suites/([^/]+)/versions/([^/]+)/preview")
-RUN_PATH = re.compile(r"/runs/([^/]+)(?:/(report|records|rescore|cases/([^/]+)))?")
+RUN_PATH = re.compile(r"/runs/([^/]+)(?:/(report|records|rescore|cancel|cases/([^/]+)))?")
 EXPLANATION_PATH = re.compile(r"/runs/([^/]+)/cases/([^/]+)/explanation")
 CATALOG_SUITE_PATH = re.compile(r"/suites/([^/]+)(?:/(cases|versions))?")
 CATALOG_CASE_PATH = re.compile(r"/cases/([^/]+)")
@@ -281,6 +281,9 @@ def write_route(backend, path, handler, query):
         return backend.save_case(read_body(handler))
     if path == "/runs":
         return backend.start(read_body(handler), request_key(handler))
+    if handler.command == "POST" and (match := RUN_PATH.fullmatch(path)) and match[2] == "cancel":
+        fields(read_body(handler), ())
+        return backend.cancel_run(match[1])
     if (match := RUN_PATH.fullmatch(path)) and match[2] == "rescore":
         return backend.rescore(match[1], read_body(handler), request_key(handler))
     if path == "/rule-versions":
