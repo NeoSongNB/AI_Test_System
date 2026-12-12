@@ -517,6 +517,7 @@ async function verifyRealTrace(workbench, demoPort) {
   await waitFor(() => evaluate("document.querySelector('#run-agent-version').value === '1'"), "Trace Agent version");
   await change("#run-suite-id", suite.suite_id);
   await change("#run-suite-version", "1");
+  await change("#run-repeat", 2);
   await click("#run-submit");
   await waitFor(() => evaluate("state.report?.suite_id === 'trace-browser' && !state.busy"), "SDK evaluation report");
   const report = await fetch(await evaluate("document.querySelector('#report-json').href")).then(res => res.json());
@@ -560,12 +561,19 @@ async function verifyRealTrace(workbench, demoPort) {
   await writeFile(join(output, "trace-detail.png"), Buffer.from(detailImage.data, "base64"));
 
   await click('#trace-detail-header a[href*="trial_id"]');
-  await waitFor(() => visible("#evidence-panel"), "return to Trial");
+  await waitFor(() => evaluate("!state.busy && selectedAttempt()?.trial_id === " + JSON.stringify(row.trial_id)), "return to exact Trial");
+  const second = report.cases.find(attempt => attempt.repeat_index === 1);
+  assert.ok(second);
+  const secondLink = "#workbench?" + new URLSearchParams({ run_id:report.run_id, case_id:second.case_id, trial_id:second.trial_id });
+  await evaluate("location.hash = " + JSON.stringify(secondLink));
+  await waitFor(() => evaluate("!state.busy && selectedAttempt()?.trial_id === " + JSON.stringify(second.trial_id)), "select non-default Trial in the same Run");
+  await call("Page.reload");
+  await waitFor(() => evaluate("typeof state !== 'undefined' && !state.busy && selectedAttempt()?.trial_id === " + JSON.stringify(second.trial_id)), "reload shared Trial link");
   await click('[data-view="trace"]');
   await change('#trace-filters [name="agent_id"]', traceAgent.agent_id);
   await change('#trace-filters [name="source"]', "sdk");
   await click('#trace-filters [type="submit"]');
-  await waitFor(async () => (await readText("#trace-page-range")).endsWith("/ 1"), "combined Trace filters");
+  await waitFor(async () => (await readText("#trace-page-range")).endsWith("/ 2"), "combined Trace filters");
   assert.match(await readText("#trace-list-rows"), /SDK \/ HTTP/);
   const screen = await call("Page.captureScreenshot", { format:"png", captureBeyondViewport:false });
   await writeFile(join(output, "trace-list.png"), Buffer.from(screen.data, "base64"));

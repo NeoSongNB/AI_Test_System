@@ -428,18 +428,5 @@ window.addEventListener("project-b-route", () => {
   else if (state.view === "agents" && params.agent_id) {
     if (!state.busy) openAgentEditor(params.agent_id);
     else window.addEventListener("project-b-ready", () => openAgentEditor(params.agent_id), { once: true });
-  } else if (state.view === "workbench" && params.run_id) {
-    const load = () => action(async () => {
-      await viewRun(params.run_id);
-      if (params.case_id) {
-        const path = "/runs/" + escId(params.run_id) + "/cases/" + escId(params.case_id);
-        const [detail, explanation] = await Promise.all([api(path), api(path + "/explanation")]);
-        setDetail(detail, explanation);
-        const index = (detail.attempts || [detail]).findIndex(attempt => attempt.trial_id === params.trial_id);
-        if (index >= 0) state.detailRepeat = index;
-      }
-    }, { focus: params.case_id ? "evidence-title" : "results-title", retry: true });
-    if (state.busy) window.addEventListener("project-b-ready", load, { once: true });
-    else load();
   }
 });

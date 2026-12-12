@@ -283,10 +283,10 @@ function checkName(check) {
   return check?.name || (check?.type === "legacy" && check?.criterion) || `未命名检查 · ${check?.check_id || "—"}`;
 }
 
-function setDetail(detail, explanation = null) {
+function setDetail(detail, explanation = null, repeatIndex) {
   state.detail = detail;
   state.detailExplanation = explanation;
-  state.detailRepeat = (detail?.attempts?.[0] ?? detail)?.repeat_index ?? 0;
+  state.detailRepeat = repeatIndex ?? (detail?.attempts?.[0] ?? detail)?.repeat_index ?? 0;
   state.expandedDimensions = new Set();
   state.checkFilter = "all";
   state.checkSearch = "";
@@ -848,7 +848,7 @@ function render() {
 }
 
 
-async function viewRun(runId) {
+async function viewRun(runId, { caseId, trialId } = {}) {
   const run = await api(`/runs/${escId(runId)}`);
   if (run.suite_id !== state.suite?.suite_id || run.suite_version !== state.suite?.suite_version) {
     const suite = state.suites.find((item) => item.suite_id === run.suite_id && item.suite_version === run.suite_version);
@@ -856,6 +856,15 @@ async function viewRun(runId) {
     else Object.assign(state, { suite: null, cases: [], active: null, candidate: null, comparison: null });
   }
   const report = run.status === "completed" ? await api(`/runs/${escId(runId)}/report`) : null;
+  if (caseId) {
+    const path = "/runs/" + escId(runId) + "/cases/" + escId(caseId);
+    const [detail, explanation] = await Promise.all([api(path), api(path + "/explanation")]);
+    const attempt = trialId && (detail.attempts || [detail]).find(row => row.trial_id === trialId);
+    if (trialId && !attempt) throw new RequestError("找不到链接指定的用例执行轮次。");
+    Object.assign(state, { run, report });
+    setDetail(detail, explanation, attempt?.repeat_index);
+    return;
+  }
   const selected = report?.cases.find(failedCheck) ?? report?.cases[0];
   const attempts = selected && report.cases.filter((entry) => entry.case_id === selected.case_id);
   const detail = attempts?.length > 1 ? { ...selected, attempts } : selected ?? null;
@@ -1686,22 +1695,26 @@ $("run-form").addEventListener("submit", (event) => {
 
 function linkedRun() {
   const [view, search] = location.hash.slice(1).split("?");
-  return view === "workbench" ? new URLSearchParams(search).get("run_id") : null;
+  if (view !== "workbench") return null;
+  const params = new URLSearchParams(search);
+  const runId = params.get("run_id");
+  return runId ? { runId, caseId: params.get("case_id"), trialId: params.get("trial_id") } : null;
 }
 
 let lastRunRoute = null;
 
 function openLinkedRun() {
   if (state.busy) return;
-  const runId = linkedRun();
-  if (runId === lastRunRoute) return;
-  lastRunRoute = runId;
-  if (!runId || state.run?.run_id === runId) return;
+  const target = linkedRun();
+  const route = target ? location.hash : null;
+  if (route === lastRunRoute) return;
+  lastRunRoute = route;
+  if (!target || (!target.caseId && state.run?.run_id === target.runId)) return;
   void action(async () => {
-    await viewRun(runId);
+    await viewRun(target.runId, target);
     state.comparison = null;
     await compareCandidate();
-  }, { progress: "正在读取运行…", retry: true });
+  }, { progress: "正在读取运行…", focus: target.caseId ? "evidence-title" : "results-title", retry: true });
 }
 
 function fromHash() {
