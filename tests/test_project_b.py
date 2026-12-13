@@ -133,6 +133,7 @@ class ProjectBTests(unittest.TestCase):
             response = conn.getresponse()
             self.assertEqual(response.status, 200)
             self.assertIn("text/event-stream", response.headers["Content-Type"])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertEqual(response.readline(), b"retry: 1000\n")
             self.assertEqual(response.readline(), b"\n")
             identifier = response.readline().decode().strip()
@@ -150,6 +151,8 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(events[-1]["data"]["progress"],
                          {"total": 2, "queued": 0, "executing": 0, "evaluating": 0, "completed": 2, "failed": 0})
         self.assertEqual(events[-1]["event_id"], self.get(f"/runs/{run}")["event_cursor"])
+        self.assertEqual(request(port, "GET", endpoint + "?after=0", expected=204,
+                                 headers={"Last-Event-ID": str(events[-1]["event_id"])}), b"")
         reset = request(port, "GET", endpoint, headers={"Last-Event-ID": "9999"}).decode()
         self.assertIn("event: progress.reset", reset)
         status = request(port, "GET", endpoint, expected=422, headers={"Last-Event-ID": "bad"})

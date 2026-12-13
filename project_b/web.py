@@ -193,9 +193,14 @@ async def run_events(request: Request, run_id: str):
     supplied = request.headers.getlist("last-event-id") or request.query_params.getlist("after") or ["0"]
     if len(supplied) != 1 or not re.fullmatch(r"[0-9]{1,16}", supplied[0]):
         raise invalid("事件游标须为非负整数。")
+    after = int(supplied[0])
+    if first["status"] in TERMINAL and not events_since(first, after):
+        # A 204 tells EventSource to stop reconnecting after it has seen
+        # the terminal event. A stale cursor still gets its replay or reset.
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     async def stream():
-        cursor = int(supplied[0])
+        cursor = after
         status = first
         heartbeat = monotonic() + 15
         yield "retry: 1000\n\n"
@@ -212,7 +217,8 @@ async def run_events(request: Request, run_id: str):
             await asyncio.sleep(0.25)
             status = await run_in_threadpool(backend.read_run_state, run_id)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
 
 
 @router.api_route("", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
