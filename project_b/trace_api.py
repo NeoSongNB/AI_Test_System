@@ -6,7 +6,7 @@ import re
 from sdk.python.src.project_b_agent_sdk.schema import validate_id, validate_trace
 
 from .records import normalize_trace
-from .store import ApiError, invalid, missing
+from .store import ApiError, conflict, invalid, missing
 from .trace_protocol import decode, digest, leaks_identity, read_upload
 from .trace_store import FILTERS
 
@@ -232,16 +232,18 @@ def route(backend, path, query, handler):
         if section == "spans":
             if span:
                 span = read_identifier(span)
-                source = options.get("span_source", "sdk")
-                matches = [item for item in spans if item["span_id"] == span]
-                return 200, next((item for item in matches if item["source"] == source),
-                                 matches[0] if len(matches) == 1 and "span_source" not in options else None) or no_span()
+                source = options.get("span_source")
+                if source is not None and source not in {"sdk", "http", "import", "import-legacy"}:
+                    raise invalid("span_source 参数无效。")
+                matches = [item for item in spans if item["span_id"] == span
+                           and (source is None or item["source"] == source)]
+                if len(matches) > 1:
+                    raise conflict("AMBIGUOUS_SPAN", "此 Span ID 有多个来源，请指定 span_source。")
+                if not matches:
+                    raise missing("Span")
+                return 200, matches[0]
             tree = [{k: v for k, v in item.items() if k not in {"input", "output", "error", "event", "metadata"}}
                     for item in spans]
             return 200, {"items": tree}
         return 200, detail
     raise missing("接口")
-
-
-def no_span():
-    raise missing("Span")

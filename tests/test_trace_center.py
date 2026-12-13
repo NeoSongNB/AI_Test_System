@@ -117,6 +117,19 @@ class TraceCenterTests(unittest.TestCase):
         self.assertEqual(self.send(child)["duplicate_spans"], 1)
         self.assertEqual(self.api("/traces/trace-demo-sync/ordered/raw")["total"], 3)
 
+    def test_span_detail_requires_source_when_ids_collide(self):
+        trace_id = "colliding-span-sources"
+        self.send(envelope(trace_id, [span("shared")]))
+        store = self.app[0].project_b.traces
+        with store.connect(write=True) as db:
+            store.put_span(db, ("trace-demo-sync", trace_id), "http",
+                           {"span_id": "shared", "name": "legacy evidence", "type": "custom"}, "test-http")
+        path = f"/traces/trace-demo-sync/{trace_id}/spans/shared"
+        self.assertEqual(self.api(path, status=409)["error"]["code"], "AMBIGUOUS_SPAN")
+        self.assertEqual(self.api(path + "?span_source=http")["name"], "legacy evidence")
+        self.assertEqual(self.api(path + "?span_source=sdk")["name"], "shared")
+        self.api(path + "?span_source=import", status=404)
+
     def test_conflict_batch_rolls_back_and_cannot_exceed_end(self):
         root = envelope("bounded", [span("root")], count=1)
         self.send(root)
