@@ -1470,7 +1470,10 @@ function renderRunProgress(run) {
     ? `${progress.total} 次执行 · 排队 ${progress.queued} · 执行 ${progress.executing} · 评测 ${progress.evaluating} · 完成 ${progress.completed} · 失败 ${progress.failed}`
     : `${run.finished_cases} / ${run.total_cases} 次执行`;
   const cases = run.total_suite_cases ? `${run.total_suite_cases} 道用例 · ` : "";
-  const status = run.cancel_requested_at ? "等待当前轮次结束后取消" : label(run.status);
+  let status = label(run.status);
+  if (run.cancel_requested_at) {
+    status = run.current_case_id ? "等待当前轮次结束后取消" : "取消请求已受理";
+  }
   element.textContent = `${run.agent?.name || label(run.mode)} · ${status} · ${cases}${counts} · ${elapsed} 秒${current}`;
 }
 

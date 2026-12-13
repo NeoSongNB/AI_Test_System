@@ -377,12 +377,22 @@ async function verifyRunningCancellation(url, config) {
     };
     const agentId = "mock-cancellation";
     await post("/agents", { ...config, agent_id: agentId, name: "Cancellation Mock",
+      timeout: { ...config.timeout, request_timeout_ms: 8000, execution_timeout_ms: 12000 },
       base_url: "http://127.0.0.1:" + agent.address().port });
-    const { run_id: runId } = await post("/runs", {
+    const payload = {
       suite_id: "shopping-project10", suite_version: "1", agent_id: agentId, agent_config_version: "1",
       judge_profile: "off", mode: "external_http", repeat_count: 1,
-    });
+    };
+    const { run_id: runId } = await post("/runs", payload);
     await waitFor(() => agentCalls === 1, "first cancellation Mock call");
+    const { run_id: waitingId } = await post("/runs", payload);
+    const runState = async (id) => fetch(url + "/api/v1/runs/" + id).then(res => res.json());
+    await waitFor(async () => (await runState(waitingId)).status === "running", "Run waiting for execution Worker");
+    await show(url + "/#workbench?run_id=" + waitingId);
+    await click("#run-cancel");
+    await waitFor(async () => (await readText("#run-progress")).includes("取消请求已受理"),
+      "acknowledged cancellation before Trial started");
+
     await show(url + "/#workbench?run_id=" + runId);
     await waitFor(() => visible("#run-cancel"), "running cancellation button");
     assert.equal((await readText("#run-cancel")).trim(), "取消运行");
@@ -395,6 +405,8 @@ async function verifyRunningCancellation(url, config) {
     assert.equal(await visible("#run-cancel"), false);
     assert.equal(await visible("#report-link"), false);
     assert.equal(agentCalls, 1);
+    await waitFor(async () => (await runState(waitingId)).status === "cancelled", "waiting Run cancelled");
+    assert.equal((await runState(waitingId)).finished_cases, 0);
     assert.equal(await evaluate('document.querySelectorAll(\'#case-rows [data-action="case"]\').length'), 1);
     await click('#case-rows [data-action="case"]');
     await waitFor(() => visible("#evidence-panel"), "preserved evidence from the completed Trial");

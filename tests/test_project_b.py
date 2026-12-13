@@ -233,6 +233,42 @@ class ProjectBTests(unittest.TestCase):
         self.assertEqual(self.get(case_path), case)
         self.assertEqual(self.post(path + "/cancel", {"allow_running": True}, None, expected=200), result)
 
+    def test_cancel_claimed_run_while_its_first_worker_is_busy(self):
+        started, release = threading.Event(), threading.Event()
+        score_case = service.Backend.score_case
+        scored_runs = []
+
+        def blocked_score(case, record, judge, run_id, categories):
+            scored_runs.append(run_id)
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release scoring")
+            return score_case(case, record, judge, run_id, categories)
+
+        with patch.object(service.Backend, "score_case", side_effect=blocked_score):
+            try:
+                payload = self.submission()
+                first = self.post("/runs", payload, "busy-worker")["run_id"]
+                self.assertTrue(started.wait(4))
+                second = self.post("/runs", payload, "waiting-worker")["run_id"]
+                path = f"/runs/{second}"
+                for _ in range(100):
+                    if self.get(path)["status"] == "running":
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("Second Run was not claimed")
+                result = self.post(path + "/cancel", {"allow_running": True}, None, expected=202)
+                self.assertIsNone(result["current_case_id"])
+            finally:
+                release.set()
+            events = self.get(path + "/events").decode()
+            self.wait(first)
+        self.assertEqual(scored_runs, [first, first])
+        self.assertNotIn("event: trial.started", events)
+        self.assertIn("event: run.cancelled", events)
+        self.assertEqual(self.get(path)["finished_cases"], 0)
+
     def test_run_and_activation_end_to_end(self):
         baseline, version = self.baseline_and_candidate()
         candidate = self.wait(self.post("/runs", self.submission(version), "candidate-run")["run_id"])

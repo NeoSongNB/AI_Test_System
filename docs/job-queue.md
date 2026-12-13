@@ -17,7 +17,7 @@
 - 最多 64 个等待中的 Run，按创建时间领取；超出上限返回原有 `RUN_BUSY`，相同幂等键在未接单时可以重试。
 - `POST /api/v1/runs/{run_id}/cancel` 以同一把调度锁取消尚未领取的 Run。取消后立即释放队列名额，保留原提交回执，向 SSE 写入 `run.cancelled`。取消已领取的 Run 要显式提交 `{"allow_running": true}`。服务返回 202 并写入 `run.cancellation_requested`，完成当前 Trial 后停止调度，保留已落盘的证据和结果。外部 Agent 正在处理的请求会继续执行。
 - 单个 Run 中 Trial 按原先顺序执行；不同 Run 的执行与评分可交错。保持已冻结的 Suite、Case 和 Agent 版本，不重做 HTTP 适配器。
-- API 及历史目录格式兼容；新增的 job.json 含格式版本及外部执行计划（其他模式直接读取 records.json）。不保存认证密钥。进度运行中无法精确区分某个已调度 Trial 是否正等待阶段 Worker；原 SSE 契约保持不变。
+- API 及历史目录格式兼容。job.json 保存格式版本及外部执行计划，其他模式直接读取 records.json。首个阶段 Worker 拿到执行槽才登记 `trial.started`。Run 在等待 Worker 时收到取消请求，该轮不会登记 Trace、调用外部 Agent 或开始评分。终态 SSE 游标已读完时，服务返回 204 停止重连。
 
 ## 中断与恢复
 

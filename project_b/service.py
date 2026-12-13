@@ -486,6 +486,34 @@ class Backend:
         status.update(cancelled)
         return True
 
+    def start_trial(self, path, status, record, filename, agent):
+        with self.lock:
+            if self.stop_if_requested(path, status):
+                return None
+            capture = None
+            if agent:
+                config, secret = agent
+                capture = TrialCapture(self.traces, record, config, (*self.trace_access.secrets.values(), secret),
+                                       config["agent_id"] in self.trace_access.secrets)
+                status["current_external_task_id"] = None
+            trial_id = capture.trial_id if capture else uuid5(
+                NAMESPACE_URL, f"/api/v1/runs/{status['run_id']}/trials/{filename}").hex
+            trial = {"trial_id": trial_id, "case_id": record["case_id"], "repeat_index": record["repeat_index"]}
+            status.update(current_case_id=trial["case_id"], current_repeat_index=trial["repeat_index"])
+            progress(status, "executing" if agent else "evaluating")
+            event(status, "trial.started", **trial)
+            write_json(path, status)
+            return trial, capture
+
+    def evaluate_trial(self, path, status, trial, case, record, judge, categories):
+        with self.lock:
+            if "current_external_task_id" in status:
+                status["current_external_task_id"] = None
+            progress(status, "evaluating")
+            event(status, "evaluation.started", **trial)
+            write_json(path, status)
+        return self.score_case(case, record, judge, status["run_id"], categories)
+
     def work(self, directory, status, suite, records, judge, agent):
         path = directory / "status.json"
         try:
@@ -496,45 +524,39 @@ class Backend:
             for record in records:
                 case = case_map[record["case_id"]]
                 filename = f"{case['case_id']}.{record['repeat_index']}.json"
-                trial_id = uuid5(NAMESPACE_URL, f"/api/v1/runs/{status['run_id']}/trials/{filename}").hex
-                if agent:
-                    config, secret = agent
-                    capture = TrialCapture(self.traces, record, config, (*self.trace_access.secrets.values(), secret),
-                                           config["agent_id"] in self.trace_access.secrets)
-                    trial_id = capture.trial_id
-                trial = {"trial_id": trial_id, "case_id": case["case_id"], "repeat_index": record["repeat_index"]}
-                with self.lock:
-                    if self.stop_if_requested(path, status):
-                        return
-                    status.update(current_case_id=case["case_id"], current_repeat_index=record["repeat_index"])
-                    if agent:
-                        status["current_external_task_id"] = None
-                    progress(status, "executing" if agent else "evaluating")
-                    event(status, "trial.started", **trial)
-                    write_json(path, status)
-                if agent:
-                    def submitted(turn, identity):
-                        with self.lock:
-                            external_tasks.append({"case_id": case["case_id"], "repeat_index": record["repeat_index"],
-                                                   "turn_index": turn, "task_id": identity})
-                            write_json(directory / "external-tasks.json", external_tasks)
-                            status["current_external_task_id"] = identity
-                            write_json(path, status)
+                categories = suite.get("evaluator_snapshot", {}).get("categories", {}).get(case["case_id"])
 
-                    record = self.workers.execution.submit(
-                        execute_case, record, case, suite, config, secret, submitted, capture).result()
+                def submitted(turn, identity):
+                    with self.lock:
+                        external_tasks.append({"case_id": case["case_id"], "repeat_index": record["repeat_index"],
+                                               "turn_index": turn, "task_id": identity})
+                        write_json(directory / "external-tasks.json", external_tasks)
+                        status["current_external_task_id"] = identity
+                        write_json(path, status)
+
+                def first_stage():
+                    started = self.start_trial(path, status, record, filename, agent)
+                    if started is None:
+                        return None
+                    trial, capture = started
+                    if agent:
+                        config, secret = agent
+                        return trial, execute_case(record, case, suite, config, secret, submitted, capture)
+                    return trial, self.evaluate_trial(path, status, trial, case, record, judge, categories)
+
+                first_worker = self.workers.execution if agent else self.workers.evaluation
+                completed = first_worker.submit(first_stage).result()
+                if completed is None:
+                    return
+                trial, result = completed
+                if agent:
+                    record = result
                     record["traffic_source"] = status.get("traffic_source", "offline")
                     with self.lock:
                         write_json(directory / "executions" / filename, record)
                     collected_records.append(record)
-                with self.lock:
-                    if agent:
-                        status["current_external_task_id"] = None
-                    progress(status, "evaluating")
-                    event(status, "evaluation.started", **trial)
-                    write_json(path, status)
-                categories = suite.get("evaluator_snapshot", {}).get("categories", {}).get(case["case_id"])
-                result = self.workers.evaluation.submit(self.score_case, case, record, judge, status["run_id"], categories).result()
+                    result = self.workers.evaluation.submit(
+                        self.evaluate_trial, path, status, trial, case, record, judge, categories).result()
                 with self.lock:
                     write_json(directory / "cases" / filename, result)
                     rows.append(result)
