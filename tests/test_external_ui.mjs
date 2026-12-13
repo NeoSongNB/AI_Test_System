@@ -353,6 +353,55 @@ async function verifyTrajectoryStates(url) {
   await call("Emulation.clearDeviceMetricsOverride");
 }
 
+async function verifyRunningCancellation(url, config) {
+  let agentCalls = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const agent = createServer(async (request, response) => {
+    request.resume();
+    agentCalls++;
+    await gate;
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ ok: true, payload: { value: { message: "Mock reply" } } }));
+  });
+  await new Promise(resolve => agent.listen(0, "127.0.0.1", resolve));
+  try {
+    const post = async (path, payload) => {
+      const response = await fetch(url + "/api/v1" + path, {
+        method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      assert.ok(response.ok, JSON.stringify(result));
+      return result;
+    };
+    const agentId = "mock-cancellation";
+    await post("/agents", { ...config, agent_id: agentId, name: "Cancellation Mock",
+      base_url: "http://127.0.0.1:" + agent.address().port });
+    const { run_id: runId } = await post("/runs", {
+      suite_id: "shopping-project10", suite_version: "1", agent_id: agentId, agent_config_version: "1",
+      judge_profile: "off", mode: "external_http", repeat_count: 1,
+    });
+    await waitFor(() => agentCalls === 1, "first cancellation Mock call");
+    await show(url + "/#workbench?run_id=" + runId);
+    await waitFor(() => visible("#run-cancel"), "running cancellation button");
+    assert.equal((await readText("#run-cancel")).trim(), "取消运行");
+    await click("#run-cancel");
+    await waitFor(async () => (await readText("#run-progress")).includes("等待当前轮次结束后取消"),
+      "acknowledged cancellation");
+    assert.equal(await evaluate("document.querySelector('#run-cancel').disabled"), true);
+    release();
+    await waitFor(async () => (await readText("#results-note")).includes("这次运行已取消"), "cancelled Run");
+    assert.equal(await visible("#run-cancel"), false);
+    assert.equal(await visible("#report-link"), false);
+    assert.equal(agentCalls, 1);
+    return runId;
+  } finally {
+    release();
+    agent.close();
+  }
+}
+
 const modelRequests = [];
 const localModel = createServer(async (request, response) => {
   request.setEncoding("utf8");
@@ -702,6 +751,7 @@ try {
   await click('[data-close="run-dialog"]');
   const syncRun = await startFromWorkbench(sync.agent_id, "1", 1, false);
   const asyncRun = await startFromWorkbench(asyncConfig.agent_id, "1", 2, true);
+  const cancelledRun = await verifyRunningCancellation(workbench.url, sync);
   const centerRun = await verifyCaseCenter(workbench.url, sync.agent_id);
   const artifact = (id, name) => join(dataRoot, "runs", id, name);
   const files = [syncRun, asyncRun, centerRun].flatMap((id) => ["report.json", "report.html", "records.json"].map((name) =>
@@ -742,7 +792,7 @@ try {
   await verifyTrajectoryStates(restarted.url);
   const result = { sync_run_id: syncRun, async_run_id: asyncRun, shopping_run_ids: [syncRun, asyncRun],
     sdk_trace_run_id: sdkTrace.run, trace_id: sdkTrace.ref.trace_id,
-    case_center_run_id: centerRun, mock_generation_batch_sizes: modelRequests,
+    case_center_run_id: centerRun, cancelled_run_id: cancelledRun, mock_generation_batch_sizes: modelRequests,
     sync_cases: 6, async_cases: 6, async_attempts: 12, restart_reopened_all: true, sha256_unchanged: true };
   await writeFile(join(output, "summary.json"), JSON.stringify(result, null, 2) + "\n");
   console.log(JSON.stringify(result));

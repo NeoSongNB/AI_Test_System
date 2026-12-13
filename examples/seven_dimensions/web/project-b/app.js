@@ -325,8 +325,9 @@ function renderResults() {
   }
   renderRunProgress(run);
   const cancelButton = $("run-cancel");
-  cancelButton.hidden = run?.status !== "queued";
-  cancelButton.disabled = state.cancellingRun;
+  cancelButton.hidden = !canCancelRun(run);
+  cancelButton.disabled = state.cancellingRun || Boolean(run?.cancel_requested_at);
+  cancelButton.textContent = run?.status === "queued" ? "取消排队运行" : "取消运行";
   renderAgentEvidence(report);
   $("summary").hidden = !report;
   $("dimension-panel").hidden = !report?.summary?.dimensions;
@@ -362,7 +363,7 @@ function renderResults() {
     </tr>`;
   }).join("") || `<tr><td class="empty-cell" colspan="4">导入套题后可查看用例和评分标准。</td></tr>`;
   $("results-note").hidden = !!report || (!state.suite && !run);
-  $("results-note").textContent = run?.status === "cancelled" ? "这次排队运行已取消。"
+  $("results-note").textContent = run?.status === "cancelled" ? "这次运行已取消。"
     : run?.status === "failed" ? run.error?.message || "这次运行失败。"
       : "完成评测后，可查看各检查项的判定与证据。";
 }
@@ -899,8 +900,10 @@ async function compareCandidate() {
 }
 
 const terminalRun = (status) => ["completed", "failed", "cancelled"].includes(status.status);
+const canCancelRun = (run) => ["queued", "running"].includes(run?.status);
 
 function displayRunProgress(status) {
+  if (state.run?.run_id === status.run_id && (state.run.event_cursor ?? 0) > (status.event_cursor ?? 0)) return;
   Object.assign(state, { run: status, report: null, detail: null });
   renderResults();
   renderEvidence();
@@ -942,7 +945,7 @@ function streamRun(path, starting, deadline) {
     };
     for (const kind of ["progress.updated", "progress.reset", "run.started", "trial.started",
       "trial.completed", "trial.failed", "evaluation.started", "evaluation.completed",
-      "run.completed", "run.failed", "run.cancelled"]) {
+      "run.completed", "run.failed", "run.cancellation_requested", "run.cancelled"]) {
       stream.addEventListener(kind, accept);
     }
     stream.addEventListener("open", () => {
@@ -1458,27 +1461,42 @@ function renderRunProgress(run) {
     ? `${progress.total} 次执行 · 排队 ${progress.queued} · 执行 ${progress.executing} · 评测 ${progress.evaluating} · 完成 ${progress.completed} · 失败 ${progress.failed}`
     : `${run.finished_cases} / ${run.total_cases} 次执行`;
   const cases = run.total_suite_cases ? `${run.total_suite_cases} 道用例 · ` : "";
-  element.textContent = `${run.agent?.name || label(run.mode)} · ${label(run.status)} · ${cases}${counts} · ${elapsed} 秒${current}`;
+  const status = run.cancel_requested_at ? "等待当前轮次结束后取消" : label(run.status);
+  element.textContent = `${run.agent?.name || label(run.mode)} · ${status} · ${cases}${counts} · ${elapsed} 秒${current}`;
+}
+
+async function refreshCancellation(runId) {
+  const deadline = Date.now() + 120000;
+  while (state.run?.run_id === runId && state.run.status === "running" && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (state.run?.run_id !== runId || terminalRun(state.run)) break;
+    const latest = await api(`/runs/${escId(runId)}`);
+    if (state.run?.run_id === runId && (latest.event_cursor ?? 0) >= (state.run.event_cursor ?? 0)) {
+      state.run = latest;
+      renderResults();
+    }
+  }
 }
 
 $("run-cancel").addEventListener("click", async () => {
   const run = state.run;
-  if (run?.status !== "queued" || state.cancellingRun) return;
+  if (!canCancelRun(run) || state.cancellingRun || run.cancel_requested_at) return;
   state.cancellingRun = true;
   $("run-cancel").disabled = true;
   try {
-    const cancelled = await api("/runs/" + escId(run.run_id) + "/cancel", {});
-    if (state.run?.run_id === run.run_id) {
+    const cancelled = await api("/runs/" + escId(run.run_id) + "/cancel", { allow_running: true });
+    if (state.run?.run_id === run.run_id && (cancelled.event_cursor ?? 0) >= (state.run.event_cursor ?? 0)) {
       state.run = cancelled;
       renderResults();
     }
+    if (!terminalRun(cancelled)) await refreshCancellation(run.run_id);
     await loadHistory();
     renderHistory();
   } catch (error) {
     showError(error);
   } finally {
     state.cancellingRun = false;
-    $("run-cancel").disabled = false;
+    renderResults();
   }
 });
 
