@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
-from .run_progress import event, progress
+from .run_progress import cancel, event, progress
 
 
 class ApiError(Exception):
@@ -120,7 +120,11 @@ def recover_runs(root):
         # effects and may safely be picked up by the dispatcher after restart.
         queued_job = (status["status"] == "queued" and status.get("started_at") is None
                       and (directory / "job.json").is_file())
-        if status["status"] in {"queued", "running"} and not queued_job:
+        if status["status"] == "running" and status.get("cancel_requested_at"):
+            status["finished_cases"] = len(list((directory / "cases").glob("*.json")))
+            cancel(status, now())
+            write_json(status_path, status)
+        elif status["status"] in {"queued", "running"} and not queued_job:
             if "current_external_task_id" in status:
                 status["current_external_task_id"] = None
             status.update(

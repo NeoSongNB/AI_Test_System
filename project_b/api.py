@@ -282,8 +282,12 @@ def write_route(backend, path, handler, query):
     if path == "/runs":
         return backend.start(read_body(handler), request_key(handler))
     if handler.command == "POST" and (match := RUN_PATH.fullmatch(path)) and match[2] == "cancel":
-        fields(read_body(handler), ())
-        return backend.cancel_run(match[1])
+        payload = read_body(handler)
+        fields(payload, (), ("allow_running",))
+        allow_running = payload.get("allow_running", False)
+        if not isinstance(allow_running, bool):
+            raise invalid("allow_running 须为布尔值。")
+        return backend.cancel_run(match[1], allow_running=allow_running)
     if (match := RUN_PATH.fullmatch(path)) and match[2] == "rescore":
         return backend.rescore(match[1], read_body(handler), request_key(handler))
     if path == "/rule-versions":

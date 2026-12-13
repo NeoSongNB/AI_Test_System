@@ -15,14 +15,14 @@
 
 - 一个应用进程；独占数据目录写锁保护调度及落盘。最多两个已领取的 Run，执行与评分各一个 Worker，提供阶段交错与小规模并发。
 - 最多 64 个等待中的 Run，按创建时间领取；超出上限返回原有 `RUN_BUSY`，相同幂等键在未接单时可以重试。
-- `POST /api/v1/runs/{run_id}/cancel` 以同一把调度锁取消尚未领取的 Run。取消后立即释放队列名额，保留原提交回执，向 SSE 写入 `run.cancelled`。已领取的 Run 返回 `409 RUN_NOT_QUEUED`。
+- `POST /api/v1/runs/{run_id}/cancel` 以同一把调度锁取消尚未领取的 Run。取消后立即释放队列名额，保留原提交回执，向 SSE 写入 `run.cancelled`。取消已领取的 Run 要显式提交 `{"allow_running": true}`。服务返回 202 并写入 `run.cancellation_requested`，完成当前 Trial 后停止调度，保留已落盘的证据和结果。外部 Agent 正在处理的请求会继续执行。
 - 单个 Run 中 Trial 按原先顺序执行；不同 Run 的执行与评分可交错。保持已冻结的 Suite、Case 和 Agent 版本，不重做 HTTP 适配器。
 - API 及历史目录格式兼容；新增的 job.json 含格式版本及外部执行计划（其他模式直接读取 records.json）。不保存认证密钥。进度运行中无法精确区分某个已调度 Trial 是否正等待阶段 Worker；原 SSE 契约保持不变。
 
 ## 中断与恢复
 
 - 从未领取的 Job（queued，started_at 为空且包含 job.json）可在进程重启后再次领取；恢复时重新读取原 Agent 配置版本、环境变量凭据、Judge 配置并核对冻结快照。无法恢复时标记 JOB_CONTEXT_UNAVAILABLE。
-- 领取先写入 running，后调用外部 Agent；已经领取的 Job 重启后变为 failed / INTERRUPTED。保留幂等回执、已完成 Case 和已落盘的执行记录、异步任务 ID，不自动重放任何潜在有副作用的请求。
+- 领取先写入 running，后调用外部 Agent。已经领取的 Job 重启后变为 failed / INTERRUPTED，已有取消请求的 Run 恢复为 cancelled。两者均保留幂等回执、已完成 Case 和已落盘的执行记录及异步任务 ID，且均不会自动重放外部请求。
 - 优雅关闭不再领取等待中的 Job，等待已领取任务完成；尚未领取的 Job 留待重启。旧版没有 job.json 的未终止运行沿用中断标记。
 - 本方案面向正常文件系统上的进程重启，不宣称断电级事务恢复或跨主机调度。
 
@@ -30,4 +30,4 @@
 
 `python -m unittest discover -s tests -p test_run_jobs.py -v` 覆盖 FIFO、未领取任务重启恢复、已领取/旧任务中断保护、两种 Worker 独立执行。原 API 级忙碌测试改为队列接单、幂等与队列满后重试；完整 API/HTTP/SDK/数据库联调待后续统一验收。
 
-后续任务包含多进程租约及心跳、已开始的异步任务续跑、运行中协作取消、Trial 级恢复、大规模并发配额、PostgreSQL 离线业务迁移、S3 与多租户权限。
+后续任务包含多进程租约及心跳、已开始的异步任务续跑、单独取消或恢复 Trial、大规模并发配额、PostgreSQL 离线业务迁移、S3 与多租户权限。

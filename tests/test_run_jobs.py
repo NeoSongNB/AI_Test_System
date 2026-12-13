@@ -5,7 +5,7 @@ import threading
 import unittest
 
 from project_b.jobs import RunQueue, StageWorkers
-from project_b.store import create_run, read_json, recover_runs
+from project_b.store import create_run, read_json, recover_runs, write_json
 
 
 class RunJobTests(unittest.TestCase):
@@ -42,6 +42,24 @@ class RunJobTests(unittest.TestCase):
             self.assertEqual(state["error"]["code"], "INTERRUPTED")
         self.assertEqual(self.queue.claim()[0], queued)
         self.assertIsNone(self.queue.claim())
+
+    def test_restart_applies_persisted_cancellation_without_claiming_again(self):
+        job = self.make_job(1, "2026-12-10T01:00:00+00:00")
+        self.queue.claim()
+        path = job / "status.json"
+        status = read_json(path)
+        status["cancel_requested_at"] = "2026-12-10T01:00:01+00:00"
+        write_json(path, status)
+        write_json(job / "cases" / "first.0.json", {"case_id": "first"})
+
+        recover_runs(self.root)
+        cancelled = read_json(path)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(cancelled["finished_cases"], 1)
+        self.assertEqual(cancelled["_events"][-1]["type"], "run.cancelled")
+        self.assertIsNone(self.queue.claim())
+        recover_runs(self.root)
+        self.assertEqual(read_json(path), cancelled)
 
     def test_stage_workers_have_independent_threads(self):
         workers = StageWorkers()

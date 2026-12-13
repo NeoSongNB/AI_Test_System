@@ -19,7 +19,7 @@ from .jobs import MAX_PENDING, RunQueue, StageWorkers
 from .regression import compare, compare_runs
 from .reports import build_report, render_report
 from .runner import MODE as EXTERNAL_MODE, execute_case, execution_plan
-from .run_progress import event, progress, public_status
+from .run_progress import cancel, event, progress, public_status
 from .store import ApiError, atomic_write, conflict, create_run, fields, fingerprint, invalid, is_run_id, lock_directory, missing, now
 from .store import read_json, recover_runs, run_dir, write_json
 from .trace_integration import TrialCapture, bind_snapshot
@@ -55,6 +55,7 @@ class Backend:
         self.condition = threading.Condition(self.lock)
         self.closed = False
         self.contexts = {}
+        self.active_runs = {}
         self.workers = None
         try:
             self.initialize(root, traces)
@@ -140,6 +141,7 @@ class Backend:
                     return
                 directory, status = claimed
                 context = self.contexts.pop(status["run_id"], None)
+                self.active_runs[status["run_id"]] = status
             try:
                 if context is None:
                     context = self.restore_job(directory, status)
@@ -147,7 +149,12 @@ class Backend:
             except Exception as error:
                 LOGGER.error("Could not run durable job %s: %s", status["run_id"], type(error).__name__)
                 with self.lock:
-                    self.fail_run(directory / "status.json", status, "JOB_CONTEXT_UNAVAILABLE")
+                    path = directory / "status.json"
+                    if not self.stop_if_requested(path, status):
+                        self.fail_run(path, status, "JOB_CONTEXT_UNAVAILABLE")
+            finally:
+                with self.lock:
+                    self.active_runs.pop(status["run_id"], None)
 
     def restore_job(self, directory, status):
         """Only called for a never-claimed job restored from disk."""
@@ -366,18 +373,24 @@ class Backend:
         self.condition.notify_all()
         return receipt["status"], receipt["body"]
 
-    def cancel_run(self, run_id):
+    def cancel_run(self, run_id, *, allow_running=False):
         with self.lock:
             self.ensure_open()
             path = run_dir(self.runs, run_id) / "status.json"
             status = read_json(path)
             if status["status"] == "cancelled":
                 return 200, public_status(status)
+            if status["status"] == "running" and allow_running and run_id in self.active_runs:
+                active = self.active_runs[run_id]
+                if not active.get("cancel_requested_at"):
+                    requested = {**active, "cancel_requested_at": now()}
+                    event(requested, "run.cancellation_requested")
+                    write_json(path, requested)
+                    active.update(requested)
+                return 202, public_status(active)
             if status["status"] != "queued" or status["started_at"] is not None:
                 raise conflict("RUN_NOT_QUEUED", "只有尚未开始的排队运行可以取消。")
-            status.update(status="cancelled", finished_at=now())
-            progress(status)
-            event(status, "run.cancelled")
+            cancel(status, now())
             write_json(path, status)
             self.contexts.pop(run_id, None)
             return 200, public_status(status)
@@ -463,6 +476,16 @@ class Backend:
         event(status, "run.failed")
         write_json(path, status)
 
+    @staticmethod
+    def stop_if_requested(path, status):
+        if not status.get("cancel_requested_at"):
+            return False
+        cancelled = dict(status)
+        cancel(cancelled, now())
+        write_json(path, cancelled)
+        status.update(cancelled)
+        return True
+
     def work(self, directory, status, suite, records, judge, agent):
         path = directory / "status.json"
         try:
@@ -472,19 +495,22 @@ class Backend:
             case_map = {case["case_id"]: case for case in suite["cases"]}
             for record in records:
                 case = case_map[record["case_id"]]
-                status.update(current_case_id=case["case_id"], current_repeat_index=record["repeat_index"])
                 filename = f"{case['case_id']}.{record['repeat_index']}.json"
                 trial_id = uuid5(NAMESPACE_URL, f"/api/v1/runs/{status['run_id']}/trials/{filename}").hex
                 if agent:
-                    status["current_external_task_id"] = None
                     config, secret = agent
                     capture = TrialCapture(self.traces, record, config, (*self.trace_access.secrets.values(), secret),
                                            config["agent_id"] in self.trace_access.secrets)
                     trial_id = capture.trial_id
                 trial = {"trial_id": trial_id, "case_id": case["case_id"], "repeat_index": record["repeat_index"]}
-                progress(status, "executing" if agent else "evaluating")
-                event(status, "trial.started", **trial)
                 with self.lock:
+                    if self.stop_if_requested(path, status):
+                        return
+                    status.update(current_case_id=case["case_id"], current_repeat_index=record["repeat_index"])
+                    if agent:
+                        status["current_external_task_id"] = None
+                    progress(status, "executing" if agent else "evaluating")
+                    event(status, "trial.started", **trial)
                     write_json(path, status)
                 if agent:
                     def submitted(turn, identity):
@@ -501,11 +527,11 @@ class Backend:
                     with self.lock:
                         write_json(directory / "executions" / filename, record)
                     collected_records.append(record)
-                if agent:
-                    status["current_external_task_id"] = None
-                progress(status, "evaluating")
-                event(status, "evaluation.started", **trial)
                 with self.lock:
+                    if agent:
+                        status["current_external_task_id"] = None
+                    progress(status, "evaluating")
+                    event(status, "evaluation.started", **trial)
                     write_json(path, status)
                 categories = suite.get("evaluator_snapshot", {}).get("categories", {}).get(case["case_id"])
                 result = self.workers.evaluation.submit(self.score_case, case, record, judge, status["run_id"], categories).result()
@@ -519,23 +545,30 @@ class Backend:
                     event(status, "trial.failed" if failed else "trial.completed", **trial)
                     event(status, "progress.updated", **trial)
                     write_json(path, status)
-            final_status = {**status, "status": "completed", "current_case_id": None, "current_repeat_index": None,
-                            "finished_at": now(), "report_url": f"/api/v1/runs/{status['run_id']}/report"}
-            if agent:
-                final_status["current_external_task_id"] = None
-                with self.lock:
-                    write_json(directory / "records.json", collected_records)
+            with self.lock:
+                if self.stop_if_requested(path, status):
+                    return
+                final_status = {**status, "status": "completed", "current_case_id": None, "current_repeat_index": None,
+                                "finished_at": now(), "report_url": f"/api/v1/runs/{status['run_id']}/report"}
+                if agent:
+                    final_status["current_external_task_id"] = None
             progress(final_status)
             event(final_status, "run.completed")
             report = build_report(public_status(final_status), rows, suite)
-            write_json(directory / "report.json", report)
-            atomic_write(directory / "report.html", render_report(report))
+            html = render_report(report)
             with self.lock:
+                if self.stop_if_requested(path, status):
+                    return
+                if agent:
+                    write_json(directory / "records.json", collected_records)
+                write_json(directory / "report.json", report)
+                atomic_write(directory / "report.html", html)
                 write_json(path, final_status)
         except Exception as error:
             LOGGER.error("Evaluation failed for run %s: %s", status["run_id"], type(error).__name__)
             with self.lock:
-                self.fail_run(path, status, "RUN_FAILED")
+                if not self.stop_if_requested(path, status):
+                    self.fail_run(path, status, "RUN_FAILED")
 
     @staticmethod
     def score_case(case, record, judge, run_id, categories=None):

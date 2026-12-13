@@ -6,7 +6,17 @@ from datetime import datetime
 TERMINAL = {"completed", "failed", "cancelled"}
 EVENT_LIMIT = 128
 PROJECTION = ("status", "started_at", "finished_at", "finished_cases", "total_cases", "current_case_id",
-              "current_repeat_index", "current_external_task_id", "progress", "report_url", "error")
+              "current_repeat_index", "current_external_task_id", "progress", "report_url", "error",
+              "cancel_requested_at")
+
+
+def cancel(status, finished_at):
+    status.update(status="cancelled", finished_at=finished_at, current_case_id=None,
+                  current_repeat_index=None, report_url=None, error=None)
+    if "current_external_task_id" in status:
+        status["current_external_task_id"] = None
+    progress(status)
+    event(status, "run.cancelled")
 
 
 def progress(status, phase=None, *, failed_trial=False):

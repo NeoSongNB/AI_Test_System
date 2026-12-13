@@ -188,6 +188,41 @@ class ProjectBTests(unittest.TestCase):
         events = self.get(path + "/events?after=1").decode()
         self.assertEqual(events.count("event: run.cancelled"), 1)
 
+    def test_running_cancel_finishes_in_flight_trial_and_preserves_its_result(self):
+        started, release = threading.Event(), threading.Event()
+        score_case = service.Backend.score_case
+
+        def blocked_score(*args):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Test did not release scoring")
+            return score_case(*args)
+
+        with patch.object(service.Backend, "score_case", side_effect=blocked_score) as scorer:
+            try:
+                run_id = self.post("/runs", self.submission(), "cooperative-cancel")["run_id"]
+                path = f"/runs/{run_id}"
+                self.assertTrue(started.wait(4))
+                requested = self.post(path + "/cancel", {"allow_running": True}, None, expected=202)
+                self.assertEqual(requested["status"], "running")
+                self.assertIsNotNone(requested["cancel_requested_at"])
+                duplicate = self.post(path + "/cancel", {"allow_running": True}, None, expected=202)
+                self.assertEqual(duplicate["event_cursor"], requested["event_cursor"])
+            finally:
+                release.set()
+            events = self.get(path + "/events").decode()
+            self.assertEqual(scorer.call_count, 1)
+        self.assertEqual(events.count("event: run.cancellation_requested"), 1)
+        self.assertEqual(events.count("event: run.cancelled"), 1)
+        result = self.get(path)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["finished_cases"], 1)
+        self.assertEqual(result["progress"]["queued"], 0)
+        self.assertEqual(self.get(path + "/report", expected=409)["error"]["code"], "RUN_NOT_COMPLETED")
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(self.get(path), result)
+
     def test_run_and_activation_end_to_end(self):
         baseline, version = self.baseline_and_candidate()
         candidate = self.wait(self.post("/runs", self.submission(version), "candidate-run")["run_id"])
