@@ -377,7 +377,7 @@ class Backend:
         with self.lock:
             self.ensure_open()
             path = run_dir(self.runs, run_id) / "status.json"
-            status = read_json(path)
+            status = self.read_run_state(run_id)
             if status["status"] == "cancelled":
                 return 200, public_status(status)
             if status["status"] == "running" and allow_running and run_id in self.active_runs:
@@ -616,7 +616,12 @@ class Backend:
 
     def read_run_state(self, run_id):
         with self.lock:
-            return read_json(run_dir(self.runs, run_id) / "status.json")
+            directory = run_dir(self.runs, run_id)
+            status = read_json(directory / "status.json")
+            if status["status"] == "cancelled" and status.get("finished_cases"):
+                completed = {path.stem.rpartition(".")[0] for path in (directory / "cases").glob("*.json")}
+                status["completed_case_ids"] = sorted(completed & status.get("case_versions", {}).keys())
+            return status
 
     def case_result(self, run_id, case_id, index=None):
         status = self.run_status(run_id)

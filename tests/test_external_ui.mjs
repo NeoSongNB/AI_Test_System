@@ -395,6 +395,12 @@ async function verifyRunningCancellation(url, config) {
     assert.equal(await visible("#run-cancel"), false);
     assert.equal(await visible("#report-link"), false);
     assert.equal(agentCalls, 1);
+    assert.equal(await evaluate('document.querySelectorAll(\'#case-rows [data-action="case"]\').length'), 1);
+    await click('#case-rows [data-action="case"]');
+    await waitFor(() => visible("#evidence-panel"), "preserved evidence from the completed Trial");
+    await show(url + "/#workbench?run_id=" + runId);
+    await click('#case-rows [data-action="case"]');
+    await waitFor(() => visible("#evidence-panel"), "reopened evidence for a cancelled Run");
     return runId;
   } finally {
     release();

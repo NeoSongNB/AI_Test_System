@@ -344,7 +344,10 @@ function renderResults() {
       `<span class="subtle">检查项通过率 ${percent(pass_rate)} · 可判定覆盖率 ${percent(decidable_coverage)}${execution ? " · Case 通过率 " + percent(case_pass_rate) + " · 执行失败 " + execution.failed : ""}</span>`
       : '<span class="subtle">历史报告未保存完整统计。</span>';
   }
-  const displayed = cases.length ? cases : Array.from(new Map(report?.cases.map((row) => [row.case_id, row])).values());
+  const completedCaseIds = new Set(run?.completed_case_ids);
+  const displayed = cases.length ? cases : report
+    ? Array.from(new Map(report.cases.map((row) => [row.case_id, row])).values())
+    : Array.from(completedCaseIds, case_id => ({ case_id, title: case_id }));
   $("case-rows").innerHTML = displayed.map((item) => {
     const attempts = report?.cases.filter((entry) => entry.case_id === item.case_id) || [];
     const row = attempts.find(failedCheck) || attempts.find((entry) => caseStatus(entry) === "unknown") || attempts[0];
@@ -353,17 +356,23 @@ function renderResults() {
     const description = context?.description ?? item.description;
     const checkContext = context?.checks?.find(entry => entry.check_id === check?.check_id);
     const counts = checkStatuses.map(status => [status, attempts.filter(entry => caseStatus(entry) === status).length]).filter(([,n]) => n);
+    const hasPartialResult = completedCaseIds.has(item.case_id);
+    const hasResult = Boolean(row) || hasPartialResult;
+    const unavailable = item.enabled === false ? "已停用" : run?.status === "cancelled" ? "未执行" : "待运行";
+    const statusBadge = row ? badge(aggregateStatus(attempts)) : hasPartialResult ? badge("completed", "已有结果")
+      : badge(item.enabled === false ? "disabled" : "pending", unavailable);
     return `<tr class="${detail?.case_id === item.case_id ? "row-selected" : ""}">
       <td><span class="row-title">${e(row?.title || context?.title || item.title)}</span><code class="row-meta">${e(item.case_id)}</code><small class="row-scene">${e(description || "未提供场景描述")}</small></td>
-      <td>${row ? badge(aggregateStatus(attempts)) : badge(item.enabled === false ? "disabled" : "pending", item.enabled === false ? "已停用" : "待运行")}
+      <td>${statusBadge}
         ${row ? `<small class="row-scene">${counts.map(([status,n]) => e(label(status)+" "+n)).join(" · ")}${attempts.some(a => a.execution?.status === "failed") ? " · 执行失败" : ""}</small>` : ""}</td>
       <td class="row-reason">${check ? e(checkContext?.name || check.check_id) + " · " + e(check.reason || "—") : row ? "—" : e(item.input_ref)}</td>
-      <td><button class="text-button" type="button" data-action="${row ? "case" : "spec"}"
-        data-id="${e(item.case_id)}">${row ? "查看七维" : "查看标准"}<span class="sr-only"> · ${e(item.title)}</span></button></td>
+      <td><button class="text-button" type="button" data-action="${hasResult ? "case" : "spec"}"
+        data-id="${e(item.case_id)}">${hasResult ? "查看七维" : "查看标准"}<span class="sr-only"> · ${e(item.title)}</span></button></td>
     </tr>`;
   }).join("") || `<tr><td class="empty-cell" colspan="4">导入套题后可查看用例和评分标准。</td></tr>`;
   $("results-note").hidden = !!report || (!state.suite && !run);
-  $("results-note").textContent = run?.status === "cancelled" ? "这次运行已取消。"
+  $("results-note").textContent = run?.status === "cancelled"
+    ? `这次运行已取消。已完成 ${run.finished_cases} / ${run.total_cases} 轮。`
     : run?.status === "failed" ? run.error?.message || "这次运行失败。"
       : "完成评测后，可查看各检查项的判定与证据。";
 }
@@ -1214,7 +1223,7 @@ document.addEventListener("click", (event) => {
   }, { progress: "正在读取运行…", retry: true });
   if (kind === "case" || kind === "spec") {
     const suite = state.suite;
-    const path = kind === "case" ? `/runs/${escId(state.report.run_id)}/cases/${escId(id)}`
+    const path = kind === "case" ? `/runs/${escId(state.report?.run_id ?? state.run.run_id)}/cases/${escId(id)}`
       : `/suites/${escId(suite.suite_id)}/versions/${escId(suite.suite_version)}/cases/${escId(id)}/spec`;
     action(async () => {
       const [detail, explanation] = await Promise.all([api(path), kind === "case" ? api(path + "/explanation") : Promise.resolve(null)]);

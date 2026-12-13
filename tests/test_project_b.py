@@ -220,11 +220,18 @@ class ProjectBTests(unittest.TestCase):
         result = self.get(path)
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(result["finished_cases"], 1)
+        self.assertEqual(len(result["completed_case_ids"]), 1)
+        case_id = result["completed_case_ids"][0]
+        case_path = path + f"/cases/{case_id}"
+        case = self.get(case_path)
+        self.assertEqual(case["case_id"], case_id)
         self.assertEqual(result["progress"]["queued"], 0)
         self.assertEqual(self.get(path + "/report", expected=409)["error"]["code"], "RUN_NOT_COMPLETED")
         self.stop_server()
         self.start_server()
         self.assertEqual(self.get(path), result)
+        self.assertEqual(self.get(case_path), case)
+        self.assertEqual(self.post(path + "/cancel", {"allow_running": True}, None, expected=200), result)
 
     def test_run_and_activation_end_to_end(self):
         baseline, version = self.baseline_and_candidate()
