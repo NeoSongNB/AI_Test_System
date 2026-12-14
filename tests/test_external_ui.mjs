@@ -785,8 +785,11 @@ try {
   await register(asyncConfig);
   assert.match(await readText("#agent-rows"), /Mock Shopping \(sync\).*Mock Shopping \(async\)|Mock Shopping \(async\).*Mock Shopping \(sync\)/s);
 
+  await show(workbench.url + "/?agent-link#agents?agent_id=" + encodeURIComponent(sync.agent_id));
+  await waitFor(() => visible("#agent-version"), "linked Agent version editor after loading");
+  assert.equal(JSON.parse(await valueOf("#agent-json")).agent_id, sync.agent_id);
+  await click('#agent-dialog [data-close="agent-dialog"]');
   await click('[data-action="edit-agent"][data-id="' + sync.agent_id + '"]');
-  await waitFor(() => visible("#agent-version"), "Agent version editor");
   assert.equal(await valueOf("#agent-version"), "1");
   await change("#agent-json", JSON.stringify({ ...sync, name: "Mock Shopping (sync) v2" }));
   await click("#agent-save");

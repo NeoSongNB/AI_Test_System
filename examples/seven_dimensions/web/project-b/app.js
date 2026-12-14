@@ -163,6 +163,7 @@ async function action(work, options = {}) {
 function navigate(view) {
   state.view = view;
   lastRunRoute = null;
+  lastAgentRoute = null;
   if (location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
   renderNavigation();
 }
@@ -1838,6 +1839,7 @@ function linkedRun() {
 }
 
 let lastRunRoute = null;
+let lastAgentRoute = null;
 
 function openLinkedRun() {
   if (state.busy) return;
@@ -1853,15 +1855,24 @@ function openLinkedRun() {
   }, { progress: "正在读取运行…", focus: target.caseId ? "evidence-title" : "results-title", retry: true });
 }
 
+function openLinkedAgent() {
+  const [view, search] = location.hash.slice(1).split("?");
+  const agentId = view === "agents" ? new URLSearchParams(search).get("agent_id") : null;
+  if (!agentId) {
+    lastAgentRoute = null;
+    return;
+  }
+  if (state.busy || lastAgentRoute === location.hash || !state.agents.some((row) => row.agent_id === agentId)) return;
+  lastAgentRoute = location.hash;
+  openAgentEditor(agentId);
+}
+
 function fromHash() {
   const view = location.hash.slice(1).split("?")[0];
   if (Object.hasOwn(views, view)) state.view = view;
   else if (!view) state.view = "workbench";
   renderNavigation();
-  const params = new URLSearchParams(location.hash.split("?")[1] || "");
-  if (view === "agents" && params.has("agent_id") && state.agents.some((row) => row.agent_id === params.get("agent_id"))) {
-    openAgentEditor(params.get("agent_id"));
-  }
+  openLinkedAgent();
   openLinkedRun();
 }
 
@@ -1873,6 +1884,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
 window.addEventListener("hashchange", fromHash);
 window.addEventListener("popstate", fromHash);
 window.addEventListener("project-b-ready", openLinkedRun);
+window.addEventListener("project-b-ready", openLinkedAgent);
 window.addEventListener("DOMContentLoaded", async () => {
   state.view = Object.hasOwn(views, location.hash.slice(1).split("?")[0]) ? location.hash.slice(1).split("?")[0] : "workbench";
   await action(loadInitial, { retry: true });
