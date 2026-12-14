@@ -20,7 +20,7 @@ const views = {
   workbench: ["Agent 评测工作台", "选择测试集，执行 Agent 或导入记录，查看七维结果。"],
   agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
   catalog: ["Case 中心", "构建用例、审核执行样本，并发布可复用的评测集。"],
-  history: ["运行历史", "按套题查看每次评测使用的规则与执行状态。"],
+  history: ["运行历史", "查看所有评测实验，按测试集、执行模式和状态筛选。"],
   trace: ["Trace 中心", ""],
   versions: ["规则版本", "查看当前生效版本、候选规则及其验证依据。"],
 };
@@ -175,7 +175,7 @@ function renderNavigation() {
   if (typeof onlineActivate === "function") onlineActivate(state.view === "online");
   $("intro-actions").hidden = state.view !== "workbench";
   $("import-open").hidden = state.view !== "workbench";
-  $("suite-picker").hidden = ["trace", "online", "evaluator", "attribution", "iteration"].includes(state.view);
+  $("suite-picker").hidden = ["history", "trace", "online", "evaluator", "attribution", "iteration"].includes(state.view);
   for (const link of document.querySelectorAll("[data-view]")) {
     const selected = link.dataset.view === state.view;
     if (selected) link.setAttribute("aria-current", "page");
@@ -193,13 +193,17 @@ function syncControls() {
   $("suite-select").disabled = busy || !state.suites.length;
   $("import-open").disabled = busy;
   $("run-active").disabled = busy;
+  $("history-start").disabled = busy;
+  $("history-refresh").disabled = busy;
+  for (const id of ["history-suite", "history-mode", "history-filter"]) $(id).disabled = busy;
   $("compare-submit").disabled = busy || state.runs.length < 2;
   $("retry").disabled = busy;
   for (const control of document.querySelectorAll("dialog button, dialog textarea, dialog input, dialog select")) {
     control.disabled = busy || (control.id === "import-submit" && !state.imported);
   }
-  if (state.runForm && $("run-dialog").open && !state.runForm.report) {
-    $("run-submit").disabled = busy || state.runForm.loading || !runSuites().length;
+  if (state.runForm && $("run-dialog").open) {
+    const { report, loading } = state.runForm;
+    $("run-submit").disabled = busy || loading || (!report && !runSuites().length);
   }
   for (const control of document.querySelectorAll("[data-action], [data-center], [data-center-tab]")) {
     control.disabled = busy;
@@ -220,8 +224,9 @@ async function loadRules(preferredCandidate = state.candidate?.id) {
 
 async function loadHistory() {
   const filters = { offset: state.historyOffset, limit: pageSize };
-  if (state.suite) filters.suite_id = state.suite.suite_id;
-  if ($("history-filter").value) filters.status = $("history-filter").value;
+  for (const [id, key] of [["history-suite", "suite_id"], ["history-mode", "mode"], ["history-filter", "status"]]) {
+    if ($(id).value) filters[key] = $(id).value;
+  }
   state.history = await api(`/runs?${query(filters)}`);
 }
 
@@ -244,8 +249,7 @@ async function selectSuite(suite, loadLatest = true) {
   Object.assign(state, { suite, cases: [], run: null, report: null, detail: null,
     detailExplanation: null,
     active: null, candidate: null, comparison: null, candidates: [], runs: [],
-    history: null, versions: null, version: null, historyOffset: 0, versionOffset: 0 });
-  $("history-filter").value = "";
+    versions: null, version: null, versionOffset: 0 });
   $("compare-baseline").replaceChildren();
   $("compare-candidate").replaceChildren();
   const cases = await api("/suites/" + escId(suite.suite_id) + "/cases?" + query({version: suite.suite_version, limit: 100}));
@@ -615,7 +619,9 @@ function renderEvidence() {
     <div class="trajectory-views" role="group" aria-label="检查项目展示方式"><button type="button" data-check-mode="cards" aria-pressed="${state.checkMode === "cards"}">检查卡片</button><button type="button" data-check-mode="list" aria-pressed="${state.checkMode === "list"}">检查列表</button></div>
     <label class="filter">判定 <select id="check-filter"><option value="all">全部</option>${checkStatuses.map(s=>`<option value="${s}" ${s === state.checkFilter ? "selected" : ""}>${label(s)}</option>`).join("")}</select></label>
     <label class="filter">搜索 <input type="search" id="check-search" value="${e(state.checkSearch)}" placeholder="名称 / ID / 字段"></label></div>`;
-  $("evidence-content").innerHTML = renderContext(context, selection, evaluated) + controls + `<div class="table-scroll" role="region" aria-labelledby="evidence-title" tabindex="0">
+  const trialGap = evaluated && selected?.source === "external_http"
+    ? '<div class="interface-gap trial-gap"><strong>后端接口未实现</strong><p>单独取消或重跑一个 Trial。现有的取消操作作用于整个 Run。</p></div>' : "";
+  $("evidence-content").innerHTML = renderContext(context, selection, evaluated) + controls + trialGap + `<div class="table-scroll" role="region" aria-labelledby="evidence-title" tabindex="0">
     <table class="dimension-table${wideTable}" style="--attempt-count: ${attempts.length}">
     <thead><tr><th scope="col">维度与检查标准</th>${headers}</tr></thead>
     <tbody>${rows}</tbody></table></div>${evaluated ? renderExecution(selected) + renderTrajectory(attempts) : ""}${records}`;
@@ -808,10 +814,17 @@ function pagination(name, result) {
 
 function renderHistory() {
   const result = state.history;
-  $("history-count").textContent = `${state.suite?.title || "测试套题"} · ${result?.total || 0} 条`;
+  const suiteSelect = $("history-suite");
+  const selected = suiteSelect.value;
+  const suites = new Map(state.suites.map((suite) => [suite.suite_id, suite.title]));
+  suiteSelect.innerHTML = '<option value="">全部测试集</option>' + Array.from(suites, ([id, title]) =>
+    `<option value="${e(id)}">${e(title)} · ${e(id)}</option>`).join("");
+  suiteSelect.value = suites.has(selected) ? selected : "";
+  $("history-count").textContent = result ? `${result.total} 条运行` : "";
   $("history-rows").innerHTML = result?.items.map((run) => `<tr>
     <td><code title="${e(run.run_id)}">${e(short(run.run_id))}</code></td>
-    <td><code>v${e(run.suite_version)}</code></td><td>${e(label(run.mode))}</td>
+    <td>${e(run.suite_title || suites.get(run.suite_id) || run.suite_id)} <code>v${e(run.suite_version)}</code></td>
+    <td>${e(label(run.mode))}</td>
     <td>${badge(run.status)}</td><td>${e(timeLabel(run.created_at))}</td>
     <td><button class="text-button" type="button" data-action="run-detail" data-id="${e(run.run_id)}">查看运行</button></td>
   </tr>`).join("") || `<tr><td class="empty-cell" colspan="6">没有符合条件的运行。</td></tr>`;
@@ -1074,6 +1087,8 @@ $("suite-select").addEventListener("change", (event) => {
   if (suite) action(() => selectSuite(suite), { progress: "正在读取套题…", retry: true });
 });
 $("run-active").addEventListener("click", () => openRunForm());
+$("history-start").addEventListener("click", () => openRunForm());
+$("history-refresh").addEventListener("click", () => action(loadHistory, { retry: true }));
 $("rescore-open").addEventListener("click", () => openRunForm(state.report));
 $("import-open").addEventListener("click", () => openImport());
 $("import-file").addEventListener("change", readImport);
@@ -1158,10 +1173,12 @@ $("compare-form").addEventListener("submit", (event) => {
   }, { progress: "正在比较运行…", retry: true });
 });
 
-$("history-filter").addEventListener("change", () => {
-  state.historyOffset = 0;
-  action(loadHistory, { retry: true });
-});
+for (const id of ["history-suite", "history-mode", "history-filter"]) {
+  $(id).addEventListener("change", () => {
+    state.historyOffset = 0;
+    action(loadHistory, { retry: true });
+  });
+}
 
 for (const [name, offset, loader] of [
   ["history", "historyOffset", loadHistory], ["versions", "versionOffset", loadVersions],
@@ -1203,6 +1220,10 @@ document.addEventListener("click", (event) => {
   }
   if (kind === "create-agent" || kind === "edit-agent") {
     openAgentEditor(id);
+    return;
+  }
+  if (kind === "verify-sdk") {
+    openSdkVerification(id);
     return;
   }
   if (kind === "run-candidate") openImport(state.candidate);
@@ -1393,9 +1414,87 @@ function renderAgents() {
   $("agent-rows").innerHTML = state.agents.map((agent) => `<tr>
     <td><strong>${e(agent.name)}</strong><code class="row-meta">${e(agent.agent_id)}</code></td>
     <td>${e(label(agent.adapter_type))}</td><td>v${e(agent.latest_version)}</td>
-    <td>${catalogButton("edit-agent", agent.agent_id, "配置与版本")}</td></tr>`).join("")
+    <td><div class="toolbar agent-row-actions">
+      ${catalogButton("verify-sdk", agent.agent_id, "验证 SDK")}
+      ${catalogButton("edit-agent", agent.agent_id, "配置与版本")}
+    </div></td></tr>`).join("")
     || '<tr><td class="empty-cell" colspan="4">暂无已注册 Agent。</td></tr>';
 }
+
+async function copySdkText(value, status, manual) {
+  try {
+    await navigator.clipboard.writeText(value);
+    status.textContent = "已复制。";
+  } catch {
+    status.textContent = "请手动复制已选中的内容。";
+    manual();
+  }
+}
+
+$("sdk-copy-install").addEventListener("click", () => {
+  const command = $("sdk-install");
+  copySdkText(command.textContent, $("sdk-install-status"), () => {
+    const range = document.createRange();
+    range.selectNodeContents(command);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+});
+
+$("sdk-copy-guide").addEventListener("click", () => {
+  const guide = $("sdk-guide");
+  copySdkText(guide.value, $("sdk-copy-status"), () => {
+    $("sdk-guide-details").open = true;
+    guide.select();
+  });
+});
+
+function openSdkVerification(id) {
+  const agent = state.agents.find((item) => item.agent_id === id);
+  if (!agent) return;
+  $("sdk-dialog").dataset.agentId = id;
+  $("sdk-agent").textContent = `${agent.name} · ${id}`;
+  $("sdk-guide-details").open = false;
+  $("sdk-guide").value = [
+    "请在当前 Python Agent 项目接入项目 B Trace SDK，沿用现有启动、请求与关闭流程。",
+    $("sdk-install").textContent,
+    `用 agent_id=${JSON.stringify(id)} 创建并复用一个 Client。读取环境变量 PROJECT_B_TRACE_ENDPOINT 和 PROJECT_B_TRACE_API_KEY，凭据仅保留在运行环境。工作台与 Agent 同机时，Collector 地址为 ${location.origin}${prefix}/traces；远程 Agent 使用管理员提供的可达地址。工作台需配置该 Agent 对应的 Collector 密钥引用。`,
+    '用 @client.trace("run_agent", "agent") 埋点实际请求入口，并按需记录工具 Span。保持输入、输出和错误详情的默认关闭状态。HTTP 评测请求携带项目 B 关联头时，用 client.trace_context_from_headers 传播；异步任务在实际执行处绑定关联。',
+    "先展示改动。审核后运行一次无模型调用的用例，用 client.flush() 等待发送，再到工作台检查 SDK 来源的 Trace、根 Span 和子 Span。服务关闭时执行 client.close()。",
+    "https://github.com/NeoSongNB/AI_Test_System/blob/main/sdk/python/docs/ai-integration.md",
+  ].join("\n\n");
+  $("sdk-copy-status").textContent = "";
+  $("sdk-dialog").showModal();
+  refreshSdkVerification();
+}
+
+function refreshSdkVerification() {
+  const id = $("sdk-dialog").dataset.agentId;
+  action(async () => {
+    const result = $("sdk-result");
+    const link = $("sdk-trace-link");
+    result.textContent = "正在查询 Collector 已收到的 SDK Trace…";
+    link.hidden = true;
+    try {
+      const { items } = await api(`/traces?${query({ agent_id: id, source: "sdk", limit: 1 })}`);
+      const latest = items[0];
+      if (!latest) {
+        result.textContent = "尚未收到此 Agent 的 SDK Trace。运行已埋点的 Agent 后刷新。";
+        return;
+      }
+      result.textContent = `最近收到的 SDK Trace · ${timeLabel(latest.updated_at)} · ${latest.received_span_count} 个 Span · ${traceLabels[latest.collection_status] || latest.collection_status}`;
+      link.href = traceHref(latest);
+      link.hidden = false;
+    } catch (error) {
+      result.textContent = "采集状态暂时无法读取。";
+      throw error;
+    }
+  }, { target: "sdk-error" });
+}
+
+$("sdk-refresh").addEventListener("click", refreshSdkVerification);
+$("sdk-trace-link").addEventListener("click", () => $("sdk-dialog").close());
 
 function openAgentEditor(id) {
   action(async () => {
@@ -1578,8 +1677,8 @@ async function publishedEvaluatorVersions() {
 async function loadRunOptions(preferred = $("run-agent-version").value) {
   const form = state.runForm;
   const request = form.optionsRequest = Symbol();
-  const selected = getRunSuite();
-  const agentId = $("run-mode").value === "external_http" && $("run-agent").value;
+  const selected = form.report ? null : getRunSuite();
+  const agentId = !form.report && $("run-mode").value === "external_http" && $("run-agent").value;
   const isCurrent = () => state.runForm === form && form.optionsRequest === request && $("run-dialog").open;
   form.loading = true;
   $("run-submit").disabled = true;
@@ -1592,19 +1691,21 @@ async function loadRunOptions(preferred = $("run-agent-version").value) {
       publishedEvaluatorVersions(),
     ]);
     if (!isCurrent()) return;
-    renderAgentVersions(agent, $("run-agent-version").value || preferred);
+    if (!form.report) renderAgentVersions(agent, $("run-agent-version").value || preferred);
     const evaluatorSelect = $("run-evaluator-version");
     const existingEvaluator = evaluatorSelect.value;
-    evaluatorSelect.innerHTML = '<option value="">使用评测集内的标准</option>' + evaluators.map(row => `<option value="${e(row.version_id)}">${e(row.title)} / v${e(row.version)}</option>`).join("");
+    const defaultLabel = form.report ? "沿用来源运行的评测标准" : "使用评测集内的标准";
+    evaluatorSelect.replaceChildren(new Option(defaultLabel, ""),
+      ...evaluators.map((row) => new Option(`${row.title} / v${row.version}`, row.version_id)));
     if (evaluators.some(row => row.version_id === existingEvaluator)) evaluatorSelect.value = existingEvaluator;
     form.preview = preview;
-    showRunPreview(preview);
+    if (!form.report) showRunPreview(preview);
   } catch (error) {
     if (isCurrent()) showError(error, "run-error");
   } finally {
     if (isCurrent()) {
       form.loading = false;
-      $("run-submit").disabled = state.busy || !runSuites().length;
+      $("run-submit").disabled = state.busy || (!form.report && !runSuites().length);
     }
   }
 }
@@ -1616,6 +1717,9 @@ $("run-agent").addEventListener("change", () => {
 $("run-suite-id").addEventListener("change", () => { syncSuiteVersions(); loadRunOptions(); });
 $("run-suite-version").addEventListener("change", () => loadRunOptions());
 $("run-repeat").addEventListener("change", () => showRunPreview(state.runForm?.preview));
+$("run-evaluator-version").addEventListener("change", () => {
+  $("run-scoring-field").hidden = !state.runForm.report || Boolean($("run-evaluator-version").value);
+});
 $("run-import-suite").addEventListener("click", () => { $("run-dialog").close(); openImport(null,true); });
 $("run-mode").addEventListener("change", () => {
   syncRunInputs();
@@ -1650,6 +1754,7 @@ function openRunForm(report = null, mode = "records", published = null) {
   }
   $("run-agent-version").replaceChildren();
   syncRunInputs();
+  $("run-evaluator-version").replaceChildren(new Option(report ? "沿用来源运行的评测标准" : "使用评测集内的标准", ""));
   $("run-scoring-field").hidden = !report;
   $("run-error").hidden = true;
   $("run-title").textContent = report ? "重新评分" : "开始评测";
@@ -1658,7 +1763,7 @@ function openRunForm(report = null, mode = "records", published = null) {
     : selected ? selected.title + " v" + selected.suite_version : "尚未选择测试集";
   syncJudgeOptions();
   $("run-dialog").showModal();
-  if (!report) loadRunOptions(state.selectedAgent?.version);
+  loadRunOptions(state.selectedAgent?.version);
 }
 
 $("run-judge").addEventListener("change", syncJudgeOptions);
@@ -1670,13 +1775,15 @@ $("run-form").addEventListener("submit", (event) => {
     if (job) return followRun(job);
     const judge = $("run-judge").checked;
     const model = $("run-model").value.trim();
+    const evaluator = $("run-evaluator-version").value;
     const payload = { judge_profile: judge ? "llm" : "off" };
     if (judge && model) payload.judge_model = model;
+    if (evaluator) payload.evaluator_version_id = evaluator;
     let path = context.publishedOnly ? "/case-center/runs" : "/runs";
     if (context.report) {
       path += "/" + escId(context.report.run_id) + "/rescore";
       if (context.traceSnapshots) payload.trace_snapshots = context.traceSnapshots;
-      const value = $("run-scoring").value.trim();
+      const value = evaluator ? "" : $("run-scoring").value.trim();
       if (value) {
         try { payload.scoring = JSON.parse(value); }
         catch { throw new RequestError("评分标准改动必须为合法 JSON。"); }
@@ -1708,7 +1815,6 @@ $("run-form").addEventListener("submit", (event) => {
       Object.assign(payload, { suite_id: suite.suite_id, suite_version: suite.suite_version,
         mode, repeat_count: Number($("run-repeat").value), [field]: rows });
     }
-    if (!context.report && $("run-evaluator-version").value) payload.evaluator_version_id = $("run-evaluator-version").value;
     const digest = JSON.stringify(payload);
     if (context.digest !== digest) {
       context.digest = digest;

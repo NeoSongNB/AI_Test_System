@@ -111,6 +111,28 @@ main { max-width: 1550px; margin: 0 auto; padding: 30px clamp(19px, 3vw, 45px) 4
 }
 .notice ul, .gate-reasons { margin: 7px 0 0; padding-left: 20px; }
 .notice .button { min-height: 31px; padding: 3px 10px; }
+.interface-gap {
+  padding: 10px 13px; background: var(--red-soft); color: #84272d;
+  border: 1px solid #f0b7bc; border-inline-start: 4px solid var(--red);
+  border-radius: 7px; overflow-wrap: anywhere; font-size: 13px;
+}
+.interface-gap p { margin-top: 2px; }
+#view-agents { display: grid; gap: 14px; }
+.sdk-steps {
+  padding: 0 18px 17px; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px 24px;
+}
+.sdk-steps > div, .sdk-dialog-body { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.sdk-steps code { display: block; overflow-wrap: anywhere; background: var(--canvas); border-radius: 7px; padding: 8px 10px; }
+.sdk-steps .button { justify-self: start; }
+.sdk-dialog-body .toolbar { justify-content: flex-start; }
+.sdk-dialog-body .source-box { overflow-wrap: anywhere; }
+#sdk-guide { margin-top: 7px; }
+#agent-form > .interface-gap { margin-top: 10px; }
+.trial-gap { margin: 0 15px 12px; }
+.history-filters { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 0 18px 12px; }
+.history-filters label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.history-filters select { max-width: min(280px, 60vw); text-overflow: ellipsis; }
 .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
 .panel-heading {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
@@ -465,6 +487,7 @@ dialog::backdrop { background: #13223a70; }
 .catalog-table td:last-child { min-width: 178px; }
 .toolbar, .checkbox-line { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .toolbar { justify-content: flex-end; }
+.agent-row-actions { justify-content: flex-start; }
 #catalog-editor, #run-model-field, #run-scoring-field { margin-top: 10px; }
 #catalog-json, #run-scoring { font-family: Consolas, monospace; width: 100%; }
 #run-dialog input[type="text"], #run-dialog input[type="number"], #run-model {

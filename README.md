@@ -13,6 +13,8 @@ python examples/seven_dimensions/server.py
 
 打开 [本地工作台](http://127.0.0.1:8765/)。默认数据目录为 Git 忽略的 reports/project_b。使用 --project-b-data 指定隔离目录，使用 --port 指定端口。
 
+正式工作台从当前服务读取数据。Agent 管理可复制 SDK 安装和接入说明并查看 Collector 收到的 Trace，运行历史可跨测试集筛选实验，已完成的运行可选择已发布的 Evaluator 重新评分。红色「后端接口未实现」提示位于受影响的操作旁。
+
 ### 使用 PostgreSQL 的本地部署
 
 在本机 `.env` 中设置独立的 `PROJECT_B_POSTGRES_PASSWORD`，再执行：

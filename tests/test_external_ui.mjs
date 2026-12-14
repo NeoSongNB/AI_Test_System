@@ -242,7 +242,7 @@ async function verifyTrajectoryStates(url) {
   await waitFor(async () => (await fetch(url + "/api/v1/runs/" + runId).then((result) => result.json())).status === "completed",
     "trajectory fixture run");
   await show(url + "/?trajectory-check#history");
-  await change("#suite-select", "trajectory-demo@1");
+  await change("#history-suite", suite.suite_id);
   await click('[data-action="run-detail"][data-id="' + runId + '"]');
   await waitFor(() => visible(".trajectory-group"), "trajectory groups");
   assert.match(await readText(".case-context"), /核对指定商品库存与接口输出/);
@@ -335,12 +335,34 @@ async function verifyTrajectoryStates(url) {
   const firstCheck = await fetch(url+"/api/v1/runs/"+runId+"/cases/steps/explanation?repeat_index=0").then(res=>res.json());
   assert.equal(firstCheck.attempts[0].checks[0].target.value,"已确认");
 
+  const version = await post("/evaluator-center/versions", {
+    evaluator_id: "trajectory-review", title: "轨迹确认评测器",
+    rubrics: [{ category: "must_pass", check: changedChecks[0] }],
+  });
+  await post("/evaluator-center/versions/" + version.version_id + "/publish", {});
+  await post("/evaluator-center/versions", {
+    evaluator_id: "trajectory-review", title: "草稿评测器",
+    rubrics: [{ category: "must_pass", check: changedChecks[0] }],
+  });
+  await click("#rescore-open");
+  await waitFor(async () => (await readText("#run-evaluator-version")).includes("轨迹确认评测器"), "published evaluator in rescore");
+  assert.doesNotMatch(await readText("#run-evaluator-version"), /草稿评测器/);
+  await change("#run-scoring", "{}");
+  await change("#run-evaluator-version", version.version_id);
+  assert.equal(await visible("#run-scoring"), false);
+  await click("#run-submit");
+  await waitFor(() => evaluate(`state.run?.evaluator_version_id === "${version.version_id}" && !state.busy`), "report with selected evaluator");
+  const rescoredStatus = await evaluate("state.run");
+  assert.equal(rescoredStatus.record_source_run_id, runId);
+  assert.equal(rescoredStatus.source_run_id, rescored.run_id);
+  assert.equal(await evaluate("state.report.summary.judge.calls"), 0);
+
   const bulkTrace = Array.from({length:500},(_,i)=>({id:`step-${i}`,seq:i,type:"message",data:{role:"assistant",content:`Step ${i}`}}));
   const large = await post("/runs",{suite_id:suite.suite_id,suite_version:"1",mode:"fixture",judge_profile:"off",repeat_count:10,
     fixtures:[{case_id:"steps",output:"已确认",trace:bulkTrace}]});
   await waitFor(async()=> (await fetch(url+"/api/v1/runs/"+large.run_id).then(res=>res.json())).status === "completed", "ten repeat / 500 event fixture");
   await show(url+"/?large-explanation#history");
-  await change("#suite-select","trajectory-demo@1");
+  await change("#history-suite", suite.suite_id);
   await click(`[data-action="run-detail"][data-id="${large.run_id}"]`);
   await waitFor(()=>visible(".trajectory-event"),"large trace");
   assert.equal(await evaluate("document.querySelectorAll('.trajectory-event').length"),500);
@@ -570,6 +592,27 @@ async function verifyRealTrace(workbench, demoPort) {
   };
   await click('[data-view="agents"]');
   await register(traceAgent);
+  const verify = '[data-action="verify-sdk"][data-id="' + traceAgent.agent_id + '"]';
+  await click(verify);
+  await waitFor(async () => (await readText("#sdk-result")).includes("尚未收到"), "SDK waiting state");
+  assert.equal(await visible("#sdk-trace-link"), false);
+  assert.match(await valueOf("#sdk-guide"), /agent_id="trace-demo-sync"/);
+  assert.ok((await valueOf("#sdk-guide")).includes(workbench + "/api/v1/traces"));
+  await call("Page.bringToFront");
+  await call("Browser.grantPermissions", { origin: workbench, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+  await call("Runtime.evaluate", { expression: 'document.querySelector("#sdk-copy-guide").click()', userGesture: true });
+  await waitFor(() => readText("#sdk-copy-status"), "AI guide copy result");
+  assert.equal(await readText("#sdk-copy-status"), "已复制。");
+  assert.equal((await evaluate("navigator.clipboard.readText()")).replaceAll("\r\n", "\n"), await valueOf("#sdk-guide"));
+  await click('#sdk-dialog [data-close="sdk-dialog"]');
+  await call("Runtime.evaluate", { expression: 'document.querySelector("#sdk-copy-install").click()', userGesture: true });
+  await waitFor(() => readText("#sdk-install-status"), "install command copy result");
+  assert.equal(await readText("#sdk-install-status"), "已复制。");
+  assert.equal(await evaluate("navigator.clipboard.readText()"), await readText("#sdk-install"));
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 860, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"));
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("#view-agents .interface-gap")).borderInlineStartColor'), "rgb(169, 52, 57)");
+  await call("Emulation.clearDeviceMetricsOverride");
   const suitePath = join(output, "trace-suite.json");
   await writeFile(suitePath, JSON.stringify(suite));
   await click('[data-view="workbench"]');
@@ -594,6 +637,16 @@ async function verifyRealTrace(workbench, demoPort) {
   const ref = row.trace_refs[0];
   assert.equal(row.trace_collection_status, "complete");
   assert.equal(row.trace_spans.length, 4);
+  await click('[data-view="agents"]');
+  await click(verify);
+  await waitFor(() => visible("#sdk-trace-link"), "SDK receipt displayed");
+  await click("#sdk-refresh");
+  await waitFor(() => visible("#sdk-trace-link"), "SDK receipt refreshed");
+  assert.match(await readText("#sdk-result"), /4 个 Span · 采集完整/);
+  await click("#sdk-trace-link");
+  await waitFor(() => visible("#trace-detail"), "verified SDK Trace detail");
+  assert.equal(await evaluate("new URLSearchParams(location.hash.split('?')[1]).get('agent_id')"), traceAgent.agent_id);
+  await click('[data-view="workbench"]');
   await click('[data-action="case"][data-id="shopping-trace"]');
   await click('[aria-controls="dimension-detail-retrieval"]');
   await click('[data-check-id="node-rubric"] .evidence-ref summary');
@@ -790,10 +843,27 @@ try {
   await evaluate("history.back()");
   await waitFor(() => evaluate("state.report?.run_id === " + JSON.stringify(syncRun)), "browser back to linked Run");
   await show(restarted.url + "/#history");
-  await change("#suite-select", "shopping-project10@1");
+  const historyRun = (id) => '[data-action="run-detail"][data-id="' + id + '"]';
+  const historyFilter = async (selector, value) => {
+    await change(selector, value);
+    await waitFor(() => evaluate("!state.busy"), "history filter loaded");
+  };
+  assert.equal(await visible(historyRun(syncRun)), true);
+  assert.equal(await visible(historyRun(centerRun)), true);
+  await historyFilter("#history-suite", "shopping-project10");
+  await historyFilter("#history-mode", "external_http");
+  await historyFilter("#history-filter", "completed");
+  await waitFor(() => visible(historyRun(syncRun)), "filtered completed shopping runs");
+  assert.equal(await visible(historyRun(centerRun)), false);
+  assert.equal(await visible(historyRun(cancelledRun)), false);
+  await historyFilter("#history-suite", "");
+  await historyFilter("#history-mode", "");
+  await historyFilter("#history-filter", "");
+  await click("#history-start");
+  assert.match(await readText("#run-dialog .interface-gap"), /托管沙箱/);
+  await click('[data-close="run-dialog"]');
   for (const id of [syncRun, asyncRun, centerRun]) {
-    if (id === centerRun) await change("#suite-select", "cc-browser-suite@1");
-    await click('[data-action="run-detail"][data-id="' + id + '"]');
+    await click(historyRun(id));
     await waitFor(() => visible("#report-link"), "reopened report");
     assert.ok((await evaluate("document.querySelector('#report-link').href")).includes(id));
     await click('[data-view="history"]');

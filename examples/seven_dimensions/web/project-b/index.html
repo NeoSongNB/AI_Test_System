@@ -220,6 +220,22 @@
         </section>
 
         <section id="view-agents" aria-labelledby="page-title" hidden>
+          <section class="panel sdk-setup" aria-labelledby="sdk-setup-title">
+            <div class="panel-heading"><h2 id="sdk-setup-title">快速接入 Python SDK</h2></div>
+            <div class="sdk-steps">
+              <div><h3>安装 SDK</h3>
+                <code id="sdk-install">python -m pip install "git+https://github.com/NeoSongNB/AI_Test_System.git@a12f35623fde296240feb46e372e82be82cb6c3c#subdirectory=sdk/python"</code>
+                <button type="button" class="button secondary" id="sdk-copy-install">复制安装命令</button>
+              </div>
+              <div><h3>接入与验证</h3>
+                <p>注册 Agent 后，在对应行打开「验证 SDK」，复制给编程 AI 的接入说明并检查实际收到的 Trace。</p>
+                <p id="sdk-install-status" class="subtle" role="status"></p>
+              </div>
+            </div>
+          </section>
+          <div class="interface-gap"><strong>后端接口未实现</strong>
+            <p>仅使用 SDK 注册 Agent，以及启用或停用已注册的 Agent。当前注册需要提交 HTTP 执行配置。</p>
+          </div>
           <section class="panel">
             <div class="panel-heading">
               <h2>已注册 Agent</h2>
@@ -237,15 +253,26 @@
         <section id="view-history" aria-labelledby="page-title" hidden>
           <section class="panel">
             <div class="panel-heading">
-              <div><h2>套题运行记录</h2><p id="history-count"></p></div>
-              <label class="filter">状态 <select id="history-filter">
+              <div><h2>评测实验</h2><p id="history-count" role="status"></p></div>
+              <div class="toolbar">
+                <button type="button" class="button secondary" id="history-refresh">刷新</button>
+                <button type="button" class="button primary" id="history-start">发起评测</button>
+              </div>
+            </div>
+            <div class="history-filters">
+              <label>测试集 <select id="history-suite"><option value="">全部测试集</option></select></label>
+              <label>执行模式 <select id="history-mode">
+                <option value="">全部模式</option><option value="external_http">外部 Agent HTTP</option>
+                <option value="records">执行记录</option><option value="fixture">Fixture</option><option value="rescore">重新评分</option>
+              </select></label>
+              <label>状态 <select id="history-filter">
                 <option value="">全部</option><option value="completed">已完成</option><option value="failed">执行失败</option>
                 <option value="running">运行中</option><option value="queued">待执行</option><option value="cancelled">已取消</option>
               </select></label>
             </div>
             <div class="table-scroll">
               <table class="history-table">
-                <thead><tr><th scope="col">运行 ID</th><th scope="col">测试集版本</th><th scope="col">数据来源</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+                <thead><tr><th scope="col">运行 ID</th><th scope="col">测试集版本</th><th scope="col">执行模式</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
                 <tbody id="history-rows"></tbody>
               </table>
             </div>
@@ -388,6 +415,9 @@
       <label id="agent-version-field" class="stack" hidden>配置版本<select id="agent-version"></select></label>
       <label class="stack">Agent 配置 JSON<textarea id="agent-json" rows="16" spellcheck="false" required></textarea></label>
       <p class="subtle">鉴权仅填写本机环境变量引用。保存配置会创建新版本。</p>
+      <div class="interface-gap"><strong>后端接口未实现</strong>
+        <p>独立的 HTTP 连通性探测，以及使用 GET 提交同步 Agent 请求。主动评测可通过已配置的 POST 接口执行。</p>
+      </div>
       <p class="dialog-error" id="agent-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="button secondary" data-close="agent-dialog">关闭</button>
@@ -395,6 +425,26 @@
         <button type="submit" class="button primary" id="agent-save">注册</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="sdk-dialog" aria-labelledby="sdk-title">
+    <div class="dialog-heading"><h2 id="sdk-title">验证 SDK 接入</h2><button type="button" class="close-dialog" data-close="sdk-dialog" aria-label="关闭">×</button></div>
+    <div class="sdk-dialog-body">
+      <p id="sdk-agent"></p>
+      <details id="sdk-guide-details"><summary>查看给编程 AI 的接入说明</summary>
+        <textarea id="sdk-guide" aria-label="给编程 AI 的接入说明" rows="8" readonly></textarea>
+      </details>
+      <div class="toolbar">
+        <button type="button" class="button secondary" id="sdk-copy-guide">复制接入说明</button>
+        <button type="button" class="button secondary" id="sdk-refresh">刷新采集状态</button>
+      </div>
+      <p id="sdk-copy-status" class="subtle" role="status"></p>
+      <div class="source-box">
+        <p id="sdk-result" role="status"></p>
+        <a class="text-link" id="sdk-trace-link" href="#trace" hidden>查看这条 Trace</a>
+      </div>
+      <p class="dialog-error" id="sdk-error" role="alert" hidden></p>
+    </div>
   </dialog>
 
   <dialog id="run-dialog" aria-labelledby="run-title">
@@ -408,13 +458,15 @@
         <div class="stack" id="run-external" hidden>
           <label class="stack">Agent<select id="run-agent"></select></label>
           <label class="stack">Agent 配置版本<select id="run-agent-version"></select></label>
-          <label class="stack">执行环境 ID（可选）<input id="run-environment" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" placeholder="例如 sandbox，版本回归使用相同环境 ID"></label>
+          <label class="stack">执行环境 ID（可选）<input id="run-environment" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" placeholder="版本回归使用相同环境 ID"></label>
+        </div>
+        <div class="interface-gap"><strong>后端接口未实现</strong>
+          <p>托管沙箱、保存默认执行环境，以及设置单次 Run 的并发上限。外部 HTTP 模式允许记录本次执行环境 ID。</p>
         </div>
         <div class="stack" id="run-suite-fields" hidden>
           <label class="stack">测试集<select id="run-suite-id"></select></label>
           <label class="stack">测试集版本<select id="run-suite-version"></select></label>
         </div>
-        <label class="stack">评测标准<select id="run-evaluator-version"><option value="">使用评测集内的标准</option></select></label>
         <label class="stack">每道用例执行次数<input id="run-repeat" type="number" min="1" max="10" value="1" required></label>
         <div id="run-suite-preview" class="source-box" aria-live="polite"></div>
         <div id="run-file-fields">
@@ -422,6 +474,7 @@
           <p class="subtle">支持记录数组，或包含 records / fixtures 的 JSON 对象。</p>
         </div>
       </div>
+      <label class="stack">评测标准<select id="run-evaluator-version"></select></label>
       <label class="checkbox-line"><input type="checkbox" id="run-judge">启用 LLM Judge</label>
       <label class="stack" id="run-model-field" hidden>裁判模型<input id="run-model" maxlength="512" placeholder="使用本机配置的默认模型"></label>
       <p class="subtle" id="run-judge-help" hidden>每个适用的 Judge 检查会调用一次配置的模型端点。</p>
