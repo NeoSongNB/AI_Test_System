@@ -4,6 +4,10 @@
 const $ = (id) => document.getElementById(id);
 const prefix = "/api/v1";
 const pageSize = 15;
+const historyFilters = {
+  "history-suite": "suite_id", "history-version": "suite_version",
+  "history-mode": "mode", "history-filter": "status",
+};
 const labels = {
   pass: "通过", fail: "失败", unknown: "证据不足", na: "不适用",
   pending: "待评测", disabled: "已停用",
@@ -20,7 +24,7 @@ const views = {
   workbench: ["Agent 评测工作台", "选择测试集，执行 Agent 或导入记录，查看七维结果。"],
   agents: ["Agent 管理", "注册 HTTP Agent，查看配置并保存新版本。"],
   catalog: ["Case 中心", "构建用例、审核执行样本，并发布可复用的评测集。"],
-  history: ["运行历史", "查看所有评测实验，按测试集、执行模式和状态筛选。"],
+  history: ["运行历史", "查看所有评测实验，按测试集版本、执行模式和状态筛选。"],
   trace: ["Trace 中心", ""],
   versions: ["规则版本", "查看当前生效版本、候选规则及其验证依据。"],
 };
@@ -196,7 +200,8 @@ function syncControls() {
   $("run-active").disabled = busy;
   $("history-start").disabled = busy;
   $("history-refresh").disabled = busy;
-  for (const id of ["history-suite", "history-mode", "history-filter"]) $(id).disabled = busy;
+  for (const id of Object.keys(historyFilters)) $(id).disabled = busy;
+  $("history-version").disabled = busy || !$("history-suite").value;
   $("compare-submit").disabled = busy || state.runs.length < 2;
   $("retry").disabled = busy;
   for (const control of document.querySelectorAll("dialog button, dialog textarea, dialog input, dialog select")) {
@@ -225,7 +230,7 @@ async function loadRules(preferredCandidate = state.candidate?.id) {
 
 async function loadHistory() {
   const filters = { offset: state.historyOffset, limit: pageSize };
-  for (const [id, key] of [["history-suite", "suite_id"], ["history-mode", "mode"], ["history-filter", "status"]]) {
+  for (const [id, key] of Object.entries(historyFilters)) {
     if ($(id).value) filters[key] = $(id).value;
   }
   state.history = await api(`/runs?${query(filters)}`);
@@ -813,6 +818,15 @@ function pagination(name, result) {
     ? `${Math.floor(result.offset / result.limit) + 1} / ${Math.ceil(result.total / result.limit)}` : "—";
 }
 
+function renderHistoryVersions() {
+  const versions = $("history-version");
+  const selected = versions.value;
+  const suiteId = $("history-suite").value;
+  const available = state.suites.filter((suite) => suite.suite_id === suiteId).map((suite) => suite.suite_version);
+  versions.replaceChildren(new Option("全部版本", ""), ...available.map((version) => new Option("v" + version, version)));
+  versions.value = available.includes(selected) ? selected : "";
+}
+
 function renderHistory() {
   const result = state.history;
   const suiteSelect = $("history-suite");
@@ -821,6 +835,7 @@ function renderHistory() {
   suiteSelect.innerHTML = '<option value="">全部测试集</option>' + Array.from(suites, ([id, title]) =>
     `<option value="${e(id)}">${e(title)} · ${e(id)}</option>`).join("");
   suiteSelect.value = suites.has(selected) ? selected : "";
+  renderHistoryVersions();
   $("history-count").textContent = result ? `${result.total} 条运行` : "";
   $("history-rows").innerHTML = result?.items.map((run) => `<tr>
     <td><code title="${e(run.run_id)}">${e(short(run.run_id))}</code></td>
@@ -1174,8 +1189,12 @@ $("compare-form").addEventListener("submit", (event) => {
   }, { progress: "正在比较运行…", retry: true });
 });
 
-for (const id of ["history-suite", "history-mode", "history-filter"]) {
+for (const id of Object.keys(historyFilters)) {
   $(id).addEventListener("change", () => {
+    if (id === "history-suite") {
+      $("history-version").value = "";
+      renderHistoryVersions();
+    }
     state.historyOffset = 0;
     action(loadHistory, { retry: true });
   });

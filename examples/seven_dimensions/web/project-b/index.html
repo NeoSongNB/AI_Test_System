@@ -261,9 +261,11 @@
             </div>
             <div class="history-filters">
               <label>测试集 <select id="history-suite"><option value="">全部测试集</option></select></label>
+              <label>版本 <select id="history-version" disabled><option value="">全部版本</option></select></label>
               <label>执行模式 <select id="history-mode">
                 <option value="">全部模式</option><option value="external_http">外部 Agent HTTP</option>
                 <option value="records">执行记录</option><option value="fixture">Fixture</option><option value="rescore">重新评分</option>
+                <option value="live">在线</option><option value="offline">离线</option><option value="mock">模拟</option>
               </select></label>
               <label>状态 <select id="history-filter">
                 <option value="">全部</option><option value="completed">已完成</option><option value="failed">执行失败</option>

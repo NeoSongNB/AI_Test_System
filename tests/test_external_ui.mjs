@@ -853,7 +853,15 @@ try {
   };
   assert.equal(await visible(historyRun(syncRun)), true);
   assert.equal(await visible(historyRun(centerRun)), true);
+  assert.equal(await evaluate('document.querySelector("#history-version").disabled'), true);
+  await historyFilter("#history-suite", "cc-browser-suite");
+  await historyFilter("#history-version", "1");
+  assert.equal(await visible(historyRun(centerRun)), true);
+  await historyFilter("#history-version", "2");
+  assert.equal(await visible(historyRun(centerRun)), false);
+  assert.match(await readText("#history-count"), /0 条运行/);
   await historyFilter("#history-suite", "shopping-project10");
+  assert.equal(await valueOf("#history-version"), "");
   await historyFilter("#history-mode", "external_http");
   await historyFilter("#history-filter", "completed");
   await waitFor(() => visible(historyRun(syncRun)), "filtered completed shopping runs");
